@@ -1,24 +1,551 @@
-from astrbot.api.event import filter, AstrMessageEvent, MessageEventResult
-from astrbot.api.star import Context, Star, register
-from astrbot.api import logger
+"""
+时间天气睡眠感知插件
 
-@register("helloworld", "YourName", "一个简单的 Hello World 插件", "1.0.0")
-class MyPlugin(Star):
+为Bot提供拟人化的时间感知、虚拟天气系统和睡眠困倦机制。
+"""
+
+import os
+from astrbot.api.event import filter, AstrMessageEvent, MessageEventResult, MessageChain
+from astrbot.api.star import Context, Star, register, StarTools
+from astrbot.api import logger
+from astrbot.api.provider import ProviderRequest, LLMResponse
+from astrbot.api.message_components import Plain
+from typing import Dict, Any, Optional, List
+from datetime import datetime
+
+from .utils.config_manager import ConfigManager
+from .utils.data_manager import DataManager
+from .modules.time_module import TimeModule
+from .modules.weather_module import WeatherModule
+from .modules.sleep_module import SleepModule, SleepState
+
+
+@register(
+    "astrbot_plugin_time_weather_sleep",
+    "AnteriorTAg127",
+    "时间天气睡眠感知插件 - 提供拟人化的时间感知、虚拟天气系统和睡眠困倦机制",
+    "v1.0.0",
+)
+class TimeWeatherSleepPlugin(Star):
+    """时间天气睡眠感知插件主类"""
+
     def __init__(self, context: Context):
+        """
+        初始化插件
+
+        Args:
+            context: AstrBot 上下文
+        """
         super().__init__(context)
 
-    async def initialize(self):
-        """可选择实现异步的插件初始化方法，当实例化该插件类之后会自动调用该方法。"""
+        # 获取配置
+        config = context.get_config()
+        self.config_manager = ConfigManager(config)
 
-    # 注册指令的装饰器。指令名为 helloworld。注册成功后，发送 `/helloworld` 就会触发这个指令，并回复 `你好, {user_name}!`
-    @filter.command("helloworld")
-    async def helloworld(self, event: AstrMessageEvent):
-        """这是一个 hello world 指令""" # 这是 handler 的描述，将会被解析方便用户了解插件内容。建议填写。
-        user_name = event.get_sender_name()
-        message_str = event.message_str # 用户发的纯文本消息字符串
-        message_chain = event.get_messages() # 用户所发的消息的消息链 # from astrbot.api.message_components import *
-        logger.info(message_chain)
-        yield event.plain_result(f"Hello, {user_name}, 你发了 {message_str}!") # 发送一条纯文本消息
+        # 初始化数据管理器
+        self.data_dir = str(StarTools.get_data_dir("astrbot_plugin_time_weather_sleep"))
+        self.data_manager = DataManager(self.data_dir)
+
+        # 初始化模块
+        self.time_module: Optional[TimeModule] = None
+        self.weather_module: Optional[WeatherModule] = None
+        self.sleep_module: Optional[SleepModule] = None
+
+        # 初始化标志
+        self._initialized = False
+
+        logger.info("时间天气睡眠感知插件已加载")
+
+    async def initialize(self):
+        """异步初始化插件"""
+        if not self.config_manager.enable_plugin:
+            logger.info("插件已禁用，跳过初始化")
+            return
+
+        try:
+            # 初始化时间模块
+            if self.config_manager.enable_time_module:
+                time_config = self.config_manager.get_time_module_config()
+                self.time_module = TimeModule(time_config)
+                logger.debug("时间感知模块已初始化")
+
+            # 初始化天气模块
+            if self.config_manager.enable_weather_module:
+                weather_config = self.config_manager.get_weather_module_config()
+                self.weather_module = WeatherModule(weather_config)
+                logger.debug("天气系统模块已初始化")
+
+            # 初始化睡眠模块
+            if self.config_manager.enable_sleep_module:
+                sleep_config = self.config_manager.get_sleep_module_config()
+                # 合并困倦因子配置
+                sleep_config["tiredness_factors"] = (
+                    self.config_manager.get_tiredness_factors()
+                )
+                self.sleep_module = SleepModule(sleep_config, self.data_manager)
+                logger.debug("睡眠困倦模块已初始化")
+
+            self._initialized = True
+            logger.info("时间天气睡眠感知插件初始化完成")
+
+        except Exception as e:
+            logger.error(f"插件初始化失败: {e}")
+            raise
+
+    def _get_session_id(self, event: AstrMessageEvent) -> str:
+        """
+        获取会话ID
+
+        Args:
+            event: 消息事件
+
+        Returns:
+            会话ID
+        """
+        return event.unified_msg_origin
+
+    def _get_user_id(self, event: AstrMessageEvent) -> str:
+        """
+        获取用户ID
+
+        Args:
+            event: 消息事件
+
+        Returns:
+            用户ID
+        """
+        return event.get_sender_id()
+
+    def _get_personality_id(self, event: AstrMessageEvent) -> Optional[str]:
+        """
+        获取当前人格ID
+
+        Args:
+            event: 消息事件
+
+        Returns:
+            人格ID或None
+        """
+        # 从上下文中获取人格信息
+        try:
+            # 尝试从上下文中获取当前人格
+            if hasattr(event, "extra") and event.extra:
+                return event.extra.get("personality_id")
+        except Exception:
+            pass
+        return None
+
+    def _should_process(self, event: AstrMessageEvent) -> bool:
+        """
+        检查是否应该处理该消息
+
+        Args:
+            event: 消息事件
+
+        Returns:
+            是否应该处理
+        """
+        if not self._initialized:
+            return False
+
+        if not self.config_manager.enable_plugin:
+            return False
+
+        session_id = self._get_session_id(event)
+        personality_id = self._get_personality_id(event)
+
+        # 检查人格过滤
+        if not self.config_manager.is_personality_allowed(personality_id):
+            if self.config_manager.debug_mode:
+                logger.debug(f"人格 {personality_id} 被过滤")
+            return False
+
+        # 检查会话过滤
+        if not self.config_manager.is_session_allowed(session_id):
+            if self.config_manager.debug_mode:
+                logger.debug(f"会话 {session_id} 被过滤")
+            return False
+
+        return True
+
+    @filter.on_llm_request()
+    async def on_llm_request(self, event: AstrMessageEvent, req: ProviderRequest):
+        """
+        在LLM请求前注入系统提示词
+
+        Args:
+            event: 消息事件
+            req: LLM请求对象
+        """
+        if not self._should_process(event):
+            return
+
+        session_id = self._get_session_id(event)
+
+        try:
+            # 检查睡眠状态
+            if self.sleep_module and self.sleep_module.is_sleeping(session_id):
+                # 睡眠期间终止事件传播，阻止LLM请求
+                event.stop_event()
+                return
+
+            # 构建动态提示词
+            dynamic_prompts = []
+
+            # 时间感知提示词
+            if self.time_module:
+                time_prompt = self.time_module.generate_prompt()
+                if time_prompt:
+                    dynamic_prompts.append(time_prompt)
+
+            # 天气提示词
+            if self.weather_module:
+                weather_prompt = self.weather_module.generate_weather_prompt(session_id)
+                if weather_prompt:
+                    dynamic_prompts.append(weather_prompt)
+
+            # 困倦状态提示词
+            if self.sleep_module:
+                tiredness = self.sleep_module.get_tiredness(session_id)
+                if tiredness >= 50:
+                    if tiredness < 80:
+                        dynamic_prompts.append(
+                            f"你感到有些困倦（困倦指数{tiredness}），说话可以稍微慢一点。"
+                        )
+                    elif tiredness < 100:
+                        dynamic_prompts.append(
+                            f"你感到很困（困倦指数{tiredness}），回复慵懒、偶尔打哈欠。"
+                        )
+                    else:
+                        dynamic_prompts.append(
+                            f"你极度困倦（困倦指数{tiredness}），回复极短或语无伦次。"
+                        )
+
+            # 注入系统提示词
+            if dynamic_prompts:
+                prompt_text = "\n\n".join(dynamic_prompts)
+                req.system_prompt += "\n\n" + prompt_text
+
+                if self.config_manager.debug_mode:
+                    logger.debug(f"已注入动态提示词: {prompt_text[:100]}...")
+
+        except Exception as e:
+            logger.error(f"注入系统提示词时出错: {e}")
+
+    @filter.on_waiting_llm_request()
+    async def on_waiting_llm_request(self, event: AstrMessageEvent):
+        """
+        在等待LLM请求时处理睡眠和困倦逻辑
+
+        Args:
+            event: 消息事件
+        """
+        if not self._should_process(event):
+            return
+
+        session_id = self._get_session_id(event)
+        message_content = event.message_str
+
+        try:
+            # 检查睡眠状态
+            if self.sleep_module and self.sleep_module.is_sleeping(session_id):
+                # 睡眠期间的消息处理
+                await self._handle_sleep_message(event, session_id, message_content)
+                return
+
+            # 更新天气
+            if self.weather_module:
+                new_weather, changed = self.weather_module.update_weather(session_id)
+                if changed and self.config_manager.debug_mode:
+                    logger.debug(f"会话 {session_id} 天气变为: {new_weather}")
+
+            # 获取情绪参数用于困倦计算
+            vitality = 60
+            weather_coefficient = 1.0
+            if self.weather_module:
+                weather = self.weather_module.get_current_weather(session_id)
+                emotion = self.weather_module.get_emotion_params(weather)
+                vitality = emotion.get("vitality", 60)
+                weather_coefficient = self.weather_module.get_weather_coefficient(
+                    weather
+                )
+
+            # 更新困倦指数
+            if self.sleep_module:
+                tiredness = self.sleep_module.update_tiredness(
+                    session_id,
+                    is_reply=False,
+                    vitality=vitality,
+                    weather_coefficient=weather_coefficient,
+                )
+
+                # 检查是否需要尝试入睡（困倦>=100才进入睡眠）
+                if tiredness >= 100:
+                    sleep_state, msg = self.sleep_module.try_sleep(session_id)
+                    if sleep_state in [SleepState.SLEEPING, SleepState.NAPPING]:
+                        # 进入睡眠，发送提示（只发送一次）
+                        await event.send(MessageChain([Plain("哈欠...好困，我先睡一会儿...Zzz")]))
+                        # 阻止后续LLM请求
+                        event.stop_event()
+                        return
+
+        except Exception as e:
+            logger.error(f"处理消息时出错: {e}")
+
+    async def _handle_sleep_message(
+        self, event: AstrMessageEvent, session_id: str, message_content: str
+    ):
+        """
+        处理睡眠期间的消息
+
+        Args:
+            event: 消息事件
+            session_id: 会话ID
+            message_content: 消息内容
+        """
+        try:
+            # 将消息加入队列
+            self.sleep_module.queue_message(
+                session_id,
+                {
+                    "content": message_content,
+                    "time": datetime.now(),
+                    "sender": event.get_sender_name(),
+                },
+            )
+
+            # 检查是否应该醒来
+            should_wake, reason = self.sleep_module.check_wake_up(
+                session_id, message_content, is_consecutive=False
+            )
+
+            if should_wake:
+                # 醒来流程
+                wake_info = self.sleep_module.wake_up(
+                    session_id, interrupted=(reason == "被吵醒")
+                )
+
+                # 构建醒来回复
+                reply_parts = []
+
+                if wake_info["grumpy"]:
+                    reply_parts.append("啧...才几点啊...（揉眼睛）")
+                else:
+                    reply_parts.append("嗯...我醒了...")
+
+                if wake_info["messages_count"] > 0:
+                    reply_parts.append(f"你发了{wake_info['messages_count']}条消息...")
+
+                if (
+                    wake_info["dreams_count"] > 0
+                    and self.config_manager.enable_sleep_module
+                ):
+                    reply_parts.append("我好像做了几个梦...")
+
+                await event.send(MessageChain([Plain(" ".join(reply_parts))]))
+            else:
+                # 继续睡眠
+                await event.send(MessageChain([Plain("Zzz...")]))
+
+        except Exception as e:
+            logger.error(f"处理睡眠消息时出错: {e}")
+
+    @filter.on_llm_response()
+    async def on_llm_response(self, event: AstrMessageEvent, resp: LLMResponse):
+        """
+        在LLM响应后更新困倦指数或替换为睡眠回复
+
+        Args:
+            event: 消息事件
+            resp: LLM响应对象
+        """
+        if not self._should_process(event):
+            return
+
+        session_id = self._get_session_id(event)
+
+        try:
+            if self.sleep_module and self.sleep_module.is_sleeping(session_id):
+                # 睡眠期间，替换LLM响应为睡眠提示
+                resp.completion_text = "Zzz..."
+                return
+
+            if self.sleep_module:
+                # 获取情绪参数
+                vitality = 60
+                weather_coefficient = 1.0
+                if self.weather_module:
+                    weather = self.weather_module.get_current_weather(session_id)
+                    emotion = self.weather_module.get_emotion_params(weather)
+                    vitality = emotion.get("vitality", 60)
+                    weather_coefficient = self.weather_module.get_weather_coefficient(
+                        weather
+                    )
+
+                # 更新困倦指数（Bot回复后）
+                self.sleep_module.update_tiredness(
+                    session_id,
+                    is_reply=True,
+                    vitality=vitality,
+                    weather_coefficient=weather_coefficient,
+                )
+
+        except Exception as e:
+            logger.error(f"更新困倦指数时出错: {e}")
+
+    # ==================== 管理员命令 ====================
+
+    @filter.command("感知状态")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def status_command(self, event: AstrMessageEvent):
+        """
+        查看当前会话的感知状态
+
+        用法: /感知状态
+        """
+        if not self.config_manager.enable_admin_commands:
+            return
+
+        session_id = self._get_session_id(event)
+        logger.debug(f"[StatusCommand] 会话ID: {session_id}")
+
+        try:
+            status_parts = ["=== 当前会话感知状态 ==="]
+
+            # 时间信息
+            if self.time_module:
+                time_info = self.time_module.get_current_time_info()
+                status_parts.append(
+                    f"📅 时间: {time_info['date']} {time_info['weekday']}"
+                )
+                status_parts.append(
+                    f"⏰ 时段: {time_info['period']}{time_info['time']}"
+                )
+
+            # 天气信息
+            if self.weather_module:
+                weather_info = self.weather_module.get_session_weather_info(session_id)
+                status_parts.append(f"🌤 天气: {weather_info['current_weather']}")
+                status_parts.append(f"😊 情绪: {weather_info['emotion']['emotion']}")
+                status_parts.append(f"⚡ 活力: {weather_info['emotion']['vitality']}")
+
+            # 睡眠信息
+            if self.sleep_module:
+                sleep_info = self.sleep_module.get_session_sleep_info(session_id)
+                logger.debug(f"[StatusCommand] 当前困倦指数: {sleep_info['tiredness']}")
+                status_parts.append(f"😴 困倦指数: {sleep_info['tiredness']}")
+                status_parts.append(f"💤 睡眠状态: {sleep_info['sleep_state']}")
+                if sleep_info["is_sleeping"]:
+                    status_parts.append(
+                        f"📊 睡眠质量: {sleep_info['sleep_quality']:.2f}"
+                    )
+                    status_parts.append(
+                        f"💬 待处理消息: {sleep_info['messages_queued']}"
+                    )
+
+            yield event.plain_result("\n".join(status_parts))
+
+        except Exception as e:
+            logger.error(f"获取状态时出错: {e}")
+            yield event.plain_result(f"获取状态时出错: {e}")
+
+    @filter.command("感知设置")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def set_command(self, event: AstrMessageEvent):
+        """
+        设置当前会话的感知状态
+
+        用法: /感知设置 困倦 50
+              /感知设置 天气 小雨
+              /感知设置 睡眠 开
+              /感知设置 睡眠 关
+        """
+        if not self.config_manager.enable_admin_commands:
+            return
+
+        session_id = self._get_session_id(event)
+        logger.debug(f"[SetCommand] 会话ID: {session_id}")
+
+        # 解析命令参数
+        args = event.message_str.split()
+        if len(args) < 3:
+            yield event.plain_result(
+                "用法: /感知设置 <参数> <值>\n参数: 困倦/天气/睡眠"
+            )
+            return
+
+        param = args[1]
+        value = args[2]
+
+        try:
+            if param == "困倦":
+                if not self.sleep_module:
+                    yield event.plain_result("睡眠模块未启用。")
+                    return
+                tiredness = int(value)
+                old_tiredness = self.sleep_module.get_tiredness(session_id)
+                self.sleep_module.set_tiredness(session_id, tiredness)
+                new_tiredness = self.sleep_module.get_tiredness(session_id)
+                logger.debug(f"[SetCommand] 设置困倦指数: {old_tiredness} -> {new_tiredness} (目标: {tiredness})")
+                yield event.plain_result(f"已将困倦指数设置为 {tiredness} (原值: {old_tiredness})")
+
+            elif param == "天气":
+                if not self.weather_module:
+                    yield event.plain_result("天气模块未启用。")
+                    return
+                if self.weather_module.set_weather(session_id, value):
+                    yield event.plain_result(f"已将天气设置为 {value}")
+                else:
+                    yield event.plain_result(f"无效的天气: {value}")
+
+            elif param == "睡眠":
+                if not self.sleep_module:
+                    yield event.plain_result("睡眠模块未启用。")
+                    return
+                if value in ["开", "on", "1", "true"]:
+                    self.sleep_module.force_sleep(session_id)
+                    yield event.plain_result("已进入睡眠状态")
+                elif value in ["关", "off", "0", "false"]:
+                    wake_info = self.sleep_module.force_wake(session_id)
+                    yield event.plain_result("已强制唤醒")
+                else:
+                    yield event.plain_result("无效的值，请使用 开/关")
+
+            else:
+                yield event.plain_result(f"未知参数: {param}")
+
+        except Exception as e:
+            logger.error(f"设置状态时出错: {e}")
+            yield event.plain_result(f"设置状态时出错: {e}")
+
+    @filter.command("感知重置")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def reset_command(self, event: AstrMessageEvent):
+        """
+        重置当前会话的所有感知状态
+
+        用法: /感知重置
+        """
+        if not self.config_manager.enable_admin_commands:
+            return
+
+        session_id = self._get_session_id(event)
+
+        try:
+            # 重置天气状态
+            if self.weather_module:
+                self.weather_module._session_states.pop(session_id, None)
+
+            # 重置睡眠状态
+            if self.sleep_module:
+                self.sleep_module._session_states.pop(session_id, None)
+
+            yield event.plain_result("已重置当前会话的所有感知状态。")
+
+        except Exception as e:
+            logger.error(f"重置状态时出错: {e}")
+            yield event.plain_result(f"重置状态时出错: {e}")
 
     async def terminate(self):
-        """可选择实现异步的插件销毁方法，当插件被卸载/停用时会调用。"""
+        """插件销毁时调用"""
+        logger.info("时间天气睡眠感知插件已卸载")

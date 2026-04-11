@@ -1,0 +1,121 @@
+{
+    "enable_plugin": {
+        "type": "bool",
+        "description": "启用插件",
+        "hint": "总开关，关闭后插件完全失效",
+        "default": true
+    },
+    "debug_mode": {
+        "type": "bool",
+        "description": "调试模式",
+        "hint": "开启后会输出详细日志，便于排查问题",
+        "default": false
+    },
+    "enable_time_module": {
+        "type": "bool",
+        "description": "启用时间感知模块",
+        "hint": "提供模糊时间感知功能",
+        "default": true
+    },
+    "enable_weather_module": {
+        "type": "bool",
+        "description": "启用天气系统模块",
+        "hint": "提供虚拟天气和情绪映射功能",
+        "default": true
+    },
+    "enable_sleep_module": {
+        "type": "bool",
+        "description": "启用睡眠困倦模块",
+        "hint": "提供困倦指数和睡眠状态功能",
+        "default": true
+    },
+    "personality_filter_mode": {
+        "type": "string",
+        "description": "人格过滤模式",
+        "hint": "选择如何根据人格启用插件：disabled=不限制，whitelist=仅对白名单中的人格启用，blacklist=对黑名单外的人格启用",
+        "default": "disabled",
+        "options": ["disabled", "whitelist", "blacklist"]
+    },
+    "whitelist_personalities": {
+        "type": "list",
+        "description": "人格白名单",
+        "hint": "仅对这些人格启用插件（当过滤模式为 whitelist 时生效）",
+        "default": []
+    },
+    "blacklist_personalities": {
+        "type": "list",
+        "description": "人格黑名单",
+        "hint": "不对这些人格启用插件（当过滤模式为 blacklist 时生效）",
+        "default": []
+    },
+    "session_filter_mode": {
+        "type": "string",
+        "description": "会话过滤模式",
+        "hint": "选择如何根据会话启用插件",
+        "default": "disabled",
+        "options": ["disabled", "whitelist", "blacklist"]
+    },
+    "whitelist_sessions": {
+        "type": "list",
+        "description": "会话白名单",
+        "hint": "仅对这些会话启用插件（会话ID格式：平台类型_群号_用户ID）",
+        "default": []
+    },
+    "blacklist_sessions": {
+        "type": "list",
+        "description": "会话黑名单",
+        "hint": "不对这些会话启用插件",
+        "default": []
+    },
+    "time_module_provider": {
+        "type": "string",
+        "description": "时间模块 LLM 提供商",
+        "hint": "用于生成时间相关描述的 LLM 提供商，留空使用默认提供商",
+        "default": "",
+        "_special": "select_provider"
+    },
+    "time_rounding_minutes": {
+        "type": "int",
+        "description": "时间取整粒度（分钟）",
+        "hint": "将时间取整到最近的多少分钟，推荐30分钟",
+        "default": 30
+    },
+    "weather_module_provider": {
+        "type": "string",
+        "description": "天气模块 LLM 提供商",
+        "hint": "用于生成天气相关描述的 LLM 提供商，留空使用默认提供商",
+        "default": "",
+        "_special": "select_provider"
+    },
+    "initial_weather": {
+        "type": "string",
+        "description": "初始天气",
+        "hint": "每个会话的初始天气状态",
+        "default": "晴"
+    },
+    "sleep_module_provider": {
+        "type": "string",
+        "description": "睡眠模块 LLM 提供商",
+        "hint": "用于生成梦境和睡眠相关描述的 LLM 提供商，留空使用默认提供商",
+        "default": "",
+        "_special": "select_provider"
+    },
+    "initial_tiredness": {
+        "type": "int",
+        "description": "初始困倦指数",
+        "hint": "每个会话的初始困倦值（0-120）",
+        "default": 20
+    },
+    "sleep_threshold": {
+        "type": "int",
+        "description": "入睡阈值",
+        "hint": "困倦指数达到此值时尝试入睡",
+        "default": 80
+    },
+    "enable_admin_commands": {
+        "type": "bool",
+        "description": "启用管理员命令",
+        "hint": "是否启用 /感知状态、/感知设置 等管理命令",
+        "default": true
+    }
+}

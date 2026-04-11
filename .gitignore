@@ -205,3 +205,9 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Trae AI configuration (开发工具配置，不参与版本控制)
+.trae/
+
+# 技术方案文档（开发内部文档，不参与版本控制）
+技术方案.md
