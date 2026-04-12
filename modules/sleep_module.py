@@ -5,10 +5,10 @@
 """
 
 import random
-import asyncio
 from datetime import datetime, timedelta
-from typing import Dict, Any, List, Optional, Tuple
 from enum import Enum
+from typing import Any
+
 from astrbot.api import logger
 
 
@@ -51,7 +51,7 @@ class SleepModule:
         SleepStage.REM: 0.9,
     }
 
-    def __init__(self, config: Dict[str, Any], data_manager=None):
+    def __init__(self, config: dict[str, Any], data_manager=None):
         """
         初始化睡眠困倦模块
 
@@ -90,7 +90,7 @@ class SleepModule:
         self.tiredness_factors = config.get("tiredness_factors", {})
 
         # 会话状态存储（从文件加载）
-        self._session_states: Dict[str, Dict[str, Any]] = {}
+        self._session_states: dict[str, dict[str, Any]] = {}
         self._load_all_sessions()
 
     def _load_all_sessions(self):
@@ -100,14 +100,19 @@ class SleepModule:
         try:
             for session_id in self.data_manager.get_all_session_ids():
                 data = self.data_manager.get_session_data(session_id)
-                if "sleep_state" in data:
+                sleep_data = data.get("sleep_state_data", {})
+                if sleep_data and "tiredness" in sleep_data:
                     # 恢复睡眠状态
                     self._session_states[session_id] = {
-                        "tiredness": data.get("tiredness", self.initial_tiredness),
-                        "sleep_state": SleepState(data.get("sleep_state", "awake")),
-                        "sleep_start_time": None,  # 不恢复时间相关状态
+                        "tiredness": sleep_data.get(
+                            "tiredness", self.initial_tiredness
+                        ),
+                        "sleep_state": SleepState(
+                            sleep_data.get("sleep_state", "awake")
+                        ),
+                        "sleep_start_time": None,  # 不恢复时间相关状态（运行时状态）
                         "planned_wake_time": None,
-                        "sleep_quality": data.get("sleep_quality", 1.0),
+                        "sleep_quality": sleep_data.get("sleep_quality", 1.0),
                         "message_queue": [],
                         "dreams": [],
                         "sleep_stage_timeline": [],
@@ -125,17 +130,20 @@ class SleepModule:
             return
         try:
             state = self._session_states.get(session_id, {})
-            data = {
+            # 只保存需要持久化的数据
+            sleep_data = {
                 "tiredness": state.get("tiredness", self.initial_tiredness),
                 "sleep_state": state.get("sleep_state", SleepState.AWAKE).value,
                 "sleep_quality": state.get("sleep_quality", 1.0),
             }
-            self.data_manager.set_session_data(session_id, data)
+            self.data_manager.update_session_data(
+                session_id, "sleep_state_data", sleep_data
+            )
             logger.debug(f"[SleepModule] 已保存会话 {session_id} 的状态")
         except Exception as e:
             logger.error(f"[SleepModule] 保存会话状态时出错: {e}")
 
-    def _get_session_state(self, session_id: str) -> Dict[str, Any]:
+    def _get_session_state(self, session_id: str) -> dict[str, Any]:
         """
         获取会话的睡眠状态
 
@@ -172,13 +180,14 @@ class SleepModule:
             return False
         try:
             data = self.data_manager.get_session_data(session_id)
-            if "tiredness" in data:
+            sleep_data = data.get("sleep_state_data", {})
+            if "tiredness" in sleep_data:
                 self._session_states[session_id] = {
-                    "tiredness": data.get("tiredness", self.initial_tiredness),
-                    "sleep_state": SleepState(data.get("sleep_state", "awake")),
+                    "tiredness": sleep_data.get("tiredness", self.initial_tiredness),
+                    "sleep_state": SleepState(sleep_data.get("sleep_state", "awake")),
                     "sleep_start_time": None,
                     "planned_wake_time": None,
-                    "sleep_quality": data.get("sleep_quality", 1.0),
+                    "sleep_quality": sleep_data.get("sleep_quality", 1.0),
                     "message_queue": [],
                     "dreams": [],
                     "sleep_stage_timeline": [],
@@ -186,13 +195,15 @@ class SleepModule:
                     "wake_up_grumpy": False,
                     "last_wake_time": None,
                 }
-                logger.debug(f"[SleepModule] 从文件加载会话 {session_id}: 困倦={data.get('tiredness')}")
+                logger.debug(
+                    f"[SleepModule] 从文件加载会话 {session_id}: 困倦={sleep_data.get('tiredness')}"
+                )
                 return True
         except Exception as e:
             logger.error(f"[SleepModule] 加载会话 {session_id} 时出错: {e}")
         return False
 
-    def _save_session_state(self, session_id: str, state: Dict[str, Any]):
+    def _save_session_state(self, session_id: str, state: dict[str, Any]):
         """
         保存会话的睡眠状态
 
@@ -204,12 +215,12 @@ class SleepModule:
         # 同时保存到文件
         self._save_session_state_to_file(session_id)
 
-    def _parse_time(self, time_str: str) -> Tuple[int, int]:
+    def _parse_time(self, time_str: str) -> tuple[int, int]:
         """解析时间字符串"""
         parts = time_str.split(":")
         return int(parts[0]), int(parts[1])
 
-    def _is_in_sleep_window(self, dt: Optional[datetime] = None) -> Tuple[bool, str]:
+    def _is_in_sleep_window(self, dt: datetime | None = None) -> tuple[bool, str]:
         """
         检查当前是否在睡眠窗口内
 
@@ -257,7 +268,9 @@ class SleepModule:
         old_value = state["tiredness"]
         state["tiredness"] = max(0, min(150, value))
         self._save_session_state(session_id, state)
-        logger.debug(f"[SleepModule] 设置困倦指数: {old_value} -> {state['tiredness']} (目标: {value})")
+        logger.debug(
+            f"[SleepModule] 设置困倦指数: {old_value} -> {state['tiredness']} (目标: {value})"
+        )
 
     def update_tiredness(
         self,
@@ -265,7 +278,7 @@ class SleepModule:
         is_reply: bool = False,
         vitality: int = 60,
         weather_coefficient: float = 1.0,
-        dt: Optional[datetime] = None,
+        dt: datetime | None = None,
     ) -> int:
         """
         更新困倦指数
@@ -325,13 +338,15 @@ class SleepModule:
         old_value = state["tiredness"]
         state["tiredness"] = max(0, min(150, state["tiredness"] + delta_tiredness))
         self._save_session_state(session_id, state)
-        logger.debug(f"[SleepModule] 更新困倦指数: {old_value} -> {state['tiredness']} (变化: {delta_tiredness:+.2f}, 时间因子: {time_factor}, 回复因子: {reply_factor})")
+        logger.debug(
+            f"[SleepModule] 更新困倦指数: {old_value} -> {state['tiredness']} (变化: {delta_tiredness:+.2f}, 时间因子: {time_factor}, 回复因子: {reply_factor})"
+        )
 
         return int(state["tiredness"])
 
     def try_sleep(
-        self, session_id: str, dt: Optional[datetime] = None
-    ) -> Tuple[SleepState, str]:
+        self, session_id: str, dt: datetime | None = None
+    ) -> tuple[SleepState, str]:
         """
         尝试入睡
 
@@ -377,7 +392,7 @@ class SleepModule:
 
     def _enter_sleep(
         self, session_id: str, sleep_type: str, dt: datetime
-    ) -> Tuple[SleepState, str]:
+    ) -> tuple[SleepState, str]:
         """
         进入睡眠状态
 
@@ -422,7 +437,7 @@ class SleepModule:
 
         return state["sleep_state"], f"进入睡眠，计划睡眠{duration}分钟"
 
-    def _calculate_sleep_quality(self, state: Dict[str, Any], sleep_type: str) -> float:
+    def _calculate_sleep_quality(self, state: dict[str, Any], sleep_type: str) -> float:
         """
         计算睡眠质量
 
@@ -444,7 +459,7 @@ class SleepModule:
 
     def _generate_sleep_timeline(
         self, duration_minutes: int, sleep_type: str
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """
         生成睡眠阶段时间轴
 
@@ -548,8 +563,8 @@ class SleepModule:
         return timeline
 
     def get_current_sleep_stage(
-        self, session_id: str, dt: Optional[datetime] = None
-    ) -> Optional[SleepStage]:
+        self, session_id: str, dt: datetime | None = None
+    ) -> SleepStage | None:
         """
         获取当前睡眠阶段
 
@@ -584,8 +599,8 @@ class SleepModule:
         session_id: str,
         message_content: str = "",
         is_consecutive: bool = False,
-        dt: Optional[datetime] = None,
-    ) -> Tuple[bool, str]:
+        dt: datetime | None = None,
+    ) -> tuple[bool, str]:
         """
         检查是否应该醒来
 
@@ -653,8 +668,8 @@ class SleepModule:
         return False, "继续睡眠"
 
     def wake_up(
-        self, session_id: str, interrupted: bool = False, dt: Optional[datetime] = None
-    ) -> Dict[str, Any]:
+        self, session_id: str, interrupted: bool = False, dt: datetime | None = None
+    ) -> dict[str, Any]:
         """
         醒来流程
 
@@ -722,7 +737,7 @@ class SleepModule:
         self._save_session_state(session_id, state)
         return result
 
-    def queue_message(self, session_id: str, message: Dict[str, Any]):
+    def queue_message(self, session_id: str, message: dict[str, Any]):
         """
         将消息加入睡眠队列
 
@@ -750,11 +765,11 @@ class SleepModule:
         state, msg = self._enter_sleep(session_id, sleep_type, dt)
         return state in [SleepState.SLEEPING, SleepState.NAPPING]
 
-    def force_wake(self, session_id: str) -> Dict[str, Any]:
+    def force_wake(self, session_id: str) -> dict[str, Any]:
         """强制唤醒"""
         return self.wake_up(session_id, interrupted=True)
 
-    def get_session_sleep_info(self, session_id: str) -> Dict[str, Any]:
+    def get_session_sleep_info(self, session_id: str) -> dict[str, Any]:
         """获取会话睡眠信息"""
         state = self._get_session_state(session_id)
         return {

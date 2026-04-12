@@ -40,13 +40,15 @@
         "type": "list",
         "description": "人格白名单",
         "hint": "仅对这些人格启用插件（当过滤模式为 whitelist 时生效）",
-        "default": []
+        "default": [],
+        "_special": "select_personas"
     },
     "blacklist_personalities": {
         "type": "list",
         "description": "人格黑名单",
         "hint": "不对这些人格启用插件（当过滤模式为 blacklist 时生效）",
-        "default": []
+        "default": [],
+        "_special": "select_personas"
     },
     "session_filter_mode": {
         "type": "string",
@@ -58,7 +60,7 @@
     "whitelist_sessions": {
         "type": "list",
         "description": "会话白名单",
-        "hint": "仅对这些会话启用插件（会话ID格式：平台类型_群号_用户ID）",
+        "hint": "仅对这些会话启用插件（会话 ID 格式：平台类型_群号_用户 ID）",
         "default": []
     },
     "blacklist_sessions": {
@@ -67,18 +69,31 @@
         "hint": "不对这些会话启用插件",
         "default": []
     },
-    "time_module_provider": {
-        "type": "string",
-        "description": "时间模块 LLM 提供商",
-        "hint": "用于生成时间相关描述的 LLM 提供商，留空使用默认提供商",
-        "default": "",
-        "_special": "select_provider"
-    },
     "time_rounding_minutes": {
         "type": "int",
         "description": "时间取整粒度（分钟）",
-        "hint": "将时间取整到最近的多少分钟，推荐30分钟",
+        "hint": "将时间取整到最近的多少分钟，推荐 30 分钟",
         "default": 30
+    },
+    "time_config": {
+        "type": "text",
+        "description": "时间配置（JSON 格式）",
+        "hint": "包含时间段划分（time_periods）和时间模板（time_templates）的 JSON 配置",
+        "default": "{\n    \"time_periods\": {\n        \"凌晨\": {\"start\": \"00:00\", \"end\": \"04:59\", \"template\": \"现在是深夜，周围一片寂静，你感到有些困倦。\"},\n        \"清晨\": {\"start\": \"05:00\", \"end\": \"06:59\", \"template\": \"天刚蒙蒙亮，清晨的空气清新而凉爽。\"},\n        \"早晨\": {\"start\": \"07:00\", \"end\": \"08:59\", \"template\": \"早晨的阳光洒进来，是新的一天的开始。\"},\n        \"上午\": {\"start\": \"09:00\", \"end\": \"11:59\", \"template\": \"上午的时光，精力充沛，适合处理各种事务。\"},\n        \"中午\": {\"start\": \"12:00\", \"end\": \"13:29\", \"template\": \"正午时分，阳光正烈，或许该休息一下了。\"},\n        \"午后\": {\"start\": \"13:30\", \"end\": \"15:59\", \"template\": \"午后时光，容易感到有些慵懒。\"},\n        \"下午\": {\"start\": \"16:00\", \"end\": \"17:59\", \"template\": \"下午的时间过得很快，天色开始渐渐变暗。\"},\n        \"傍晚\": {\"start\": \"18:00\", \"end\": \"19:29\", \"template\": \"傍晚时分，夕阳西下，是一天中最惬意的时刻。\"},\n        \"晚上\": {\"start\": \"19:30\", \"end\": \"22:29\", \"template\": \"夜幕降临，周围的灯光陆续亮起。\"},\n        \"深夜\": {\"start\": \"22:30\", \"end\": \"23:59\", \"template\": \"夜深人静，大多数人都已进入梦乡。\"}\n    },\n    \"time_templates\": {\n        \"date_template\": \"今天是{date}，{weekday}。\",\n        \"time_template\": \"现在是{period}，大约{time}。\",\n        \"full_template\": \"{date_desc}{time_desc}\"\n    }\n}",
+        "editor_mode": true,
+        "editor_language": "json"
+    },
+    "enable_date_in_prompt": {
+        "type": "bool",
+        "description": "在提示词中包含日期",
+        "hint": "是否在系统提示词中注入日期信息",
+        "default": true
+    },
+    "enable_time_in_prompt": {
+        "type": "bool",
+        "description": "在提示词中包含时间",
+        "hint": "是否在系统提示词中注入时间信息",
+        "default": true
     },
     "weather_module_provider": {
         "type": "string",
@@ -86,6 +101,72 @@
         "hint": "用于生成天气相关描述的 LLM 提供商，留空使用默认提供商",
         "default": "",
         "_special": "select_provider"
+    },
+    "weather_config_path": {
+        "type": "string",
+        "description": "天气配置文件路径",
+        "hint": "天气系统的JSON配置文件路径，留空使用内置默认配置",
+        "default": ""
+    },
+    "weather_enable_llm_style": {
+        "type": "bool",
+        "description": "启用LLM生成天气风格指令",
+        "hint": "当天气变化时，调用LLM生成与天气相关的风格指令来改变模型说话风格",
+        "default": true
+    },
+    "weather_llm_style_cache_ttl": {
+        "type": "int",
+        "description": "LLM风格指令缓存时长（小时）",
+        "hint": "LLM生成的风格指令缓存有效期，过期后重新生成",
+        "default": 24
+    },
+    "weather_chain_config": {
+        "type": "text",
+        "description": "天气链配置",
+        "hint": "配置天气变化链：main_chain为主天气链（按顺序变化），special_weathers为特殊天气（可独立触发）。示例：[\"晴\", \"多云\", \"阴\", \"小雨\", \"中雨\", \"暴雨\"]",
+        "default": "{\n    \"main_chain\": [\"晴\", \"多云\", \"阴\", \"小雨\", \"中雨\", \"暴雨\"],\n    \"special_weathers\": [\"雪\", \"雷阵雨\", \"雾\"]\n}",
+        "editor_mode": true,
+        "editor_language": "json"
+    },
+    "weather_rules_config": {
+        "type": "text",
+        "description": "天气变化规则配置",
+        "hint": "配置天气变化规则：max_changes_per_day=每日最大变化次数，change_probability_min/max=变化概率范围，consecutive_same_threshold=连续相同天气触发变化阈值，night_probability_multiplier=夜间概率乘数，heavy_rain_cooldown_hours=暴雨后冷却时间",
+        "default": "{\n    \"max_changes_per_day\": 4,\n    \"change_probability_min\": 0.05,\n    \"change_probability_max\": 0.15,\n    \"consecutive_same_threshold\": 3,\n    \"night_probability_multiplier\": 0.5,\n    \"night_hours\": [0, 1, 2, 3, 4],\n    \"heavy_rain_cooldown_hours\": 2,\n    \"special_weather_trigger_probability\": 0.05,\n    \"heavy_rain_restricted_targets\": [\"阴\", \"小雨\"]\n}",
+        "editor_mode": true,
+        "editor_language": "json"
+    },
+    "emotion_mapping_config": {
+        "type": "text",
+        "description": "天气-情绪映射表",
+        "hint": "配置每种天气的情绪参数：vitality=活力值(0-100)，tenderness=温柔/攻击倾向(+/-)，extraversion=外向/内省倾向(+/-)，emotion=情绪名称，style_keywords=风格关键词列表，default_style_template=默认风格模板。支持自定义天气类型",
+        "default": "{\n    \"晴\": {\n        \"vitality\": 85,\n        \"tenderness\": 20,\n        \"extraversion\": 30,\n        \"introspection\": 0,\n        \"emotion\": \"愉悦\",\n        \"style_keywords\": [\"轻快\", \"主动\", \"感叹句\"],\n        \"default_style_template\": \"你感到充满活力，说话轻快、主动、多用感叹句。\"\n    },\n    \"多云\": {\n        \"vitality\": 60,\n        \"tenderness\": 0,\n        \"extraversion\": 0,\n        \"introspection\": 0,\n        \"emotion\": \"平静\",\n        \"style_keywords\": [\"平和\", \"陈述句\"],\n        \"default_style_template\": \"你感到平静，说话平和、以陈述句为主。\"\n    },\n    \"阴\": {\n        \"vitality\": 40,\n        \"tenderness\": -10,\n        \"extraversion\": -20,\n        \"introspection\": 20,\n        \"emotion\": \"惆怅\",\n        \"style_keywords\": [\"语速放慢\", \"内心独白\"],\n        \"default_style_template\": \"你感到有些惆怅，语速放慢、多使用内心独白。\"\n    },\n    \"小雨\": {\n        \"vitality\": 30,\n        \"tenderness\": 30,\n        \"extraversion\": -40,\n        \"introspection\": 40,\n        \"emotion\": \"伤感\",\n        \"style_keywords\": [\"省略号\", \"回忆\"],\n        \"default_style_template\": \"你有些伤感，多用省略号、回忆性词汇。\"\n    },\n    \"中雨\": {\n        \"vitality\": 20,\n        \"tenderness\": 10,\n        \"extraversion\": -50,\n        \"introspection\": 50,\n        \"emotion\": \"忧郁\",\n        \"style_keywords\": [\"短句\", \"停顿\"],\n        \"default_style_template\": \"你感到忧郁，句子变短、频繁停顿。\"\n    },\n    \"暴雨\": {\n        \"vitality\": 15,\n        \"tenderness\": -30,\n        \"extraversion\": -60,\n        \"introspection\": 60,\n        \"emotion\": \"焦躁\",\n        \"style_keywords\": [\"破碎\", \"反问\"],\n        \"default_style_template\": \"你感到焦躁，句子破碎、频繁反问。\"\n    },\n    \"雪\": {\n        \"vitality\": 50,\n        \"tenderness\": 40,\n        \"extraversion\": -30,\n        \"introspection\": 30,\n        \"emotion\": \"宁静\",\n        \"style_keywords\": [\"长句\", \"安静\"],\n        \"default_style_template\": \"你感到宁静，使用长句、安静的表达。\"\n    },\n    \"雷阵雨\": {\n        \"vitality\": 25,\n        \"tenderness\": -20,\n        \"extraversion\": -40,\n        \"introspection\": 20,\n        \"emotion\": \"紧张\",\n        \"style_keywords\": [\"急促\", \"警觉\"],\n        \"default_style_template\": \"你感到紧张，说话急促、保持警觉。\"\n    },\n    \"雾\": {\n        \"vitality\": 35,\n        \"tenderness\": 10,\n        \"extraversion\": -30,\n        \"introspection\": 20,\n        \"emotion\": \"朦胧\",\n        \"style_keywords\": [\"模糊\", \"梦幻\"],\n        \"default_style_template\": \"你感到朦胧，说话带有梦幻感。\"\n    }\n}",
+        "editor_mode": true,
+        "editor_language": "json"
+    },
+    "weather_coefficients_config": {
+        "type": "text",
+        "description": "天气系数配置",
+        "hint": "配置每种天气对困倦指数的影响系数（1.0为基准，大于1增加困倦，小于1减少困倦）。格式：\"天气\": 系数",
+        "default": "{\n    \"晴\": 0.8,\n    \"多云\": 0.9,\n    \"阴\": 1.0,\n    \"小雨\": 1.1,\n    \"中雨\": 1.2,\n    \"暴雨\": 1.3,\n    \"雪\": 0.9,\n    \"雷阵雨\": 1.2,\n    \"雾\": 1.0\n}",
+        "editor_mode": true,
+        "editor_language": "json"
+    },
+    "weather_prompt_templates": {
+        "type": "text",
+        "description": "天气提示词模板",
+        "hint": "配置系统提示词模板：weather_template=天气描述模板（变量{weather}），emotion_template=情绪描述模板（变量{emotion}），separator=各部分分隔符。支持自定义模板格式",
+        "default": "{\n    \"weather_template\": \"当前天气：{weather}。\",\n    \"emotion_template\": \"你感到{emotion}。\",\n    \"separator\": \"\\n\"\n}",
+        "editor_mode": true,
+        "editor_language": "json"
+    },
+    "llm_style_config": {
+        "type": "text",
+        "description": "LLM风格生成配置",
+        "hint": "配置LLM生成风格指令的参数：system_prompt=系统提示词，user_prompt_template=用户提示词模板（支持变量{weather},{emotion},{vitality},{personality_tendency}）",
+        "default": "{\n    \"system_prompt\": \"你是一位语言风格设计专家。根据天气和情绪参数，设计独特的说话风格指令。指令应当具体、可执行，且能明显区分不同情绪状态。避免使用套话，注重语言特征的独特性。\",\n    \"user_prompt_template\": \"请根据以下参数设计说话风格（30-60字）：\\n\\n【天气】{weather}\\n【情绪】{emotion}\\n【活力值】{vitality}/100\\n【性格倾向】{personality_tendency}\\n\\n【设计要求】\\n1. 语气：根据活力值调整（高活力=轻快/活泼，低活力=慵懒/沉重）\\n2. 句式：根据情绪选择（愉悦=感叹句/短句，忧郁=长句/省略号，焦躁=破碎句/反问）\\n3. 用词：体现情绪特征（宁静=柔和词汇，紧张=尖锐词汇，伤感=诗意词汇）\\n4. 节奏：根据活力值调整语速（高活力=快速连贯，低活力=缓慢停顿）\\n5. 绝对禁止：使用'我记得''我总觉得'等固定表达\\n6. 必须：使用具体的语言特征描述，而非抽象概念\\n\\n直接输出风格指令，不要解释。\"\n}",
+        "editor_mode": true,
+        "editor_language": "json"
     },
     "initial_weather": {
         "type": "string",

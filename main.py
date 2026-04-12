@@ -4,20 +4,19 @@
 为Bot提供拟人化的时间感知、虚拟天气系统和睡眠困倦机制。
 """
 
-import os
-from astrbot.api.event import filter, AstrMessageEvent, MessageEventResult, MessageChain
-from astrbot.api.star import Context, Star, register, StarTools
-from astrbot.api import logger
-from astrbot.api.provider import ProviderRequest, LLMResponse
-from astrbot.api.message_components import Plain
-from typing import Dict, Any, Optional, List
 from datetime import datetime
 
-from .utils.config_manager import ConfigManager
-from .utils.data_manager import DataManager
+from astrbot.api import logger
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
+from astrbot.api.message_components import Plain
+from astrbot.api.provider import LLMResponse, ProviderRequest
+from astrbot.api.star import Context, Star, StarTools, register
+
+from .modules.sleep_module import SleepModule, SleepState
 from .modules.time_module import TimeModule
 from .modules.weather_module import WeatherModule
-from .modules.sleep_module import SleepModule, SleepState
+from .utils.config_manager import ConfigManager
+from .utils.data_manager import DataManager
 
 
 @register(
@@ -47,9 +46,9 @@ class TimeWeatherSleepPlugin(Star):
         self.data_manager = DataManager(self.data_dir)
 
         # 初始化模块
-        self.time_module: Optional[TimeModule] = None
-        self.weather_module: Optional[WeatherModule] = None
-        self.sleep_module: Optional[SleepModule] = None
+        self.time_module: TimeModule | None = None
+        self.weather_module: WeatherModule | None = None
+        self.sleep_module: SleepModule | None = None
 
         # 初始化标志
         self._initialized = False
@@ -72,7 +71,8 @@ class TimeWeatherSleepPlugin(Star):
             # 初始化天气模块
             if self.config_manager.enable_weather_module:
                 weather_config = self.config_manager.get_weather_module_config()
-                self.weather_module = WeatherModule(weather_config)
+                self.weather_module = WeatherModule(weather_config, self.data_manager)
+                self.weather_module.set_context(self.context)
                 logger.debug("天气系统模块已初始化")
 
             # 初始化睡眠模块
@@ -116,7 +116,7 @@ class TimeWeatherSleepPlugin(Star):
         """
         return event.get_sender_id()
 
-    def _get_personality_id(self, event: AstrMessageEvent) -> Optional[str]:
+    def _get_personality_id(self, event: AstrMessageEvent) -> str | None:
         """
         获取当前人格ID
 
@@ -198,9 +198,9 @@ class TimeWeatherSleepPlugin(Star):
                 if time_prompt:
                     dynamic_prompts.append(time_prompt)
 
-            # 天气提示词
+            # 天气提示词（使用LLM生成风格指令）
             if self.weather_module:
-                weather_prompt = self.weather_module.generate_weather_prompt(session_id)
+                weather_prompt = await self.weather_module.generate_weather_prompt_with_style(session_id)
                 if weather_prompt:
                     dynamic_prompts.append(weather_prompt)
 
@@ -255,9 +255,12 @@ class TimeWeatherSleepPlugin(Star):
 
             # 更新天气
             if self.weather_module:
+                old_weather = self.weather_module.get_current_weather(session_id)
                 new_weather, changed = self.weather_module.update_weather(session_id)
-                if changed and self.config_manager.debug_mode:
-                    logger.debug(f"会话 {session_id} 天气变为: {new_weather}")
+                if changed:
+                    logger.info(f"[WeatherModule] 会话 {session_id} 天气变化: {old_weather} -> {new_weather}")
+                    if self.config_manager.debug_mode:
+                        logger.debug(f"会话 {session_id} 天气变为: {new_weather}，将触发LLM风格指令生成")
 
             # 获取情绪参数用于困倦计算
             vitality = 60
@@ -284,7 +287,9 @@ class TimeWeatherSleepPlugin(Star):
                     sleep_state, msg = self.sleep_module.try_sleep(session_id)
                     if sleep_state in [SleepState.SLEEPING, SleepState.NAPPING]:
                         # 进入睡眠，发送提示（只发送一次）
-                        await event.send(MessageChain([Plain("哈欠...好困，我先睡一会儿...Zzz")]))
+                        await event.send(
+                            MessageChain([Plain("哈欠...好困，我先睡一会儿...Zzz")])
+                        )
                         # 阻止后续LLM请求
                         event.stop_event()
                         return
@@ -486,14 +491,18 @@ class TimeWeatherSleepPlugin(Star):
                 old_tiredness = self.sleep_module.get_tiredness(session_id)
                 self.sleep_module.set_tiredness(session_id, tiredness)
                 new_tiredness = self.sleep_module.get_tiredness(session_id)
-                logger.debug(f"[SetCommand] 设置困倦指数: {old_tiredness} -> {new_tiredness} (目标: {tiredness})")
-                yield event.plain_result(f"已将困倦指数设置为 {tiredness} (原值: {old_tiredness})")
+                logger.debug(
+                    f"[SetCommand] 设置困倦指数: {old_tiredness} -> {new_tiredness} (目标: {tiredness})"
+                )
+                yield event.plain_result(
+                    f"已将困倦指数设置为 {tiredness} (原值: {old_tiredness})"
+                )
 
             elif param == "天气":
                 if not self.weather_module:
                     yield event.plain_result("天气模块未启用。")
                     return
-                if self.weather_module.set_weather(session_id, value):
+                if await self.weather_module.set_weather(session_id, value):
                     yield event.plain_result(f"已将天气设置为 {value}")
                 else:
                     yield event.plain_result(f"无效的天气: {value}")
@@ -506,7 +515,7 @@ class TimeWeatherSleepPlugin(Star):
                     self.sleep_module.force_sleep(session_id)
                     yield event.plain_result("已进入睡眠状态")
                 elif value in ["关", "off", "0", "false"]:
-                    wake_info = self.sleep_module.force_wake(session_id)
+                    self.sleep_module.force_wake(session_id)
                     yield event.plain_result("已强制唤醒")
                 else:
                     yield event.plain_result("无效的值，请使用 开/关")
@@ -532,13 +541,21 @@ class TimeWeatherSleepPlugin(Star):
         session_id = self._get_session_id(event)
 
         try:
-            # 重置天气状态
+            # 重置天气状态（内存和数据管理器）
             if self.weather_module:
                 self.weather_module._session_states.pop(session_id, None)
+                if self.data_manager:
+                    self.data_manager.update_session_data(
+                        session_id, "weather_state", {}
+                    )
 
-            # 重置睡眠状态
+            # 重置睡眠状态（内存和数据管理器）
             if self.sleep_module:
                 self.sleep_module._session_states.pop(session_id, None)
+                if self.data_manager:
+                    self.data_manager.update_session_data(
+                        session_id, "sleep_state_data", {}
+                    )
 
             yield event.plain_result("已重置当前会话的所有感知状态。")
 
