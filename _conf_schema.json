@@ -120,19 +120,27 @@
         "hint": "LLM生成的风格指令缓存有效期，过期后重新生成",
         "default": 24
     },
-    "weather_chain_config": {
+    "season_config": {
         "type": "text",
-        "description": "天气链配置",
-        "hint": "配置天气变化链：main_chain为主天气链（按顺序变化），special_weathers为特殊天气（可独立触发）。示例：[\"晴\", \"多云\", \"阴\", \"小雨\", \"中雨\", \"暴雨\"]",
-        "default": "{\n    \"main_chain\": [\"晴\", \"多云\", \"阴\", \"小雨\", \"中雨\", \"暴雨\"],\n    \"special_weathers\": [\"雪\", \"雷阵雨\", \"雾\"]\n}",
+        "description": "季节系统配置",
+        "hint": "配置季节系统：enable=是否启用，hemisphere=所在半球(northern/southern)，seasons=季节月份划分，season_change_coefficients=季节天气变化系数（越大变化越快）",
+        "default": "{\n    \"enable\": true,\n    \"hemisphere\": \"northern\",\n    \"seasons\": {\n        \"spring\": [3, 4, 5],\n        \"summer\": [6, 7, 8],\n        \"autumn\": [9, 10, 11],\n        \"winter\": [12, 1, 2]\n    },\n    \"season_change_coefficients\": {\n        \"spring\": 1.2,\n        \"summer\": 0.8,\n        \"autumn\": 1.0,\n        \"winter\": 0.6\n    },\n    \"season_templates\": {\n        \"spring\": \"春天，万物复苏，你感到充满活力。\",\n        \"summer\": \"夏天，阳光明媚，你感到热情奔放。\",\n        \"autumn\": \"秋天，落叶飘零，你感到些许惆怅。\",\n        \"winter\": \"冬天，寒风凛冽，你感到沉静内敛。\"\n    }\n}",
         "editor_mode": true,
         "editor_language": "json"
     },
-    "weather_rules_config": {
+    "weather_chain_config": {
         "type": "text",
-        "description": "天气变化规则配置",
-        "hint": "配置天气变化规则：max_changes_per_day=每日最大变化次数，change_probability_min/max=变化概率范围，consecutive_same_threshold=连续相同天气触发变化阈值，night_probability_multiplier=夜间概率乘数，heavy_rain_cooldown_hours=暴雨后冷却时间",
-        "default": "{\n    \"max_changes_per_day\": 4,\n    \"change_probability_min\": 0.05,\n    \"change_probability_max\": 0.15,\n    \"consecutive_same_threshold\": 3,\n    \"night_probability_multiplier\": 0.5,\n    \"night_hours\": [0, 1, 2, 3, 4],\n    \"heavy_rain_cooldown_hours\": 2,\n    \"special_weather_trigger_probability\": 0.05,\n    \"heavy_rain_restricted_targets\": [\"阴\", \"小雨\"]\n}",
+        "description": "天气链配置",
+        "hint": "配置天气变化链：main_chain为主天气链（按顺序变化），special_weathers为特殊天气列表，special_weather_seasons为特殊天气季节限制（如：雪只在winter出现，雷阵雨在summer/spring出现）",
+        "default": "{\n    \"main_chain\": [\"晴\", \"多云\", \"阴\", \"小雨\", \"中雨\", \"暴雨\"],\n    \"special_weathers\": [\"雪\", \"雷阵雨\", \"雾\"],\n    \"special_weather_seasons\": {\n        \"雪\": [\"winter\"],\n        \"雷阵雨\": [\"spring\", \"summer\"],\n        \"雾\": [\"autumn\", \"winter\"]\n    },\n    \"special_weather_trigger_probability\": 0.1\n}",
+        "editor_mode": true,
+        "editor_language": "json"
+    },
+    "weather_change_duration_config": {
+        "type": "text",
+        "description": "天气变化时长配置",
+        "hint": "配置天气变化时长规则：min_duration_hours=最小持续时长(小时)，max_duration_hours=最大持续时长(小时)，special_weather_duration_multiplier=特殊天气时长乘数。天气会在达到随机时长后向天气链两边变化",
+        "default": "{\n    \"min_duration_hours\": 2,\n    \"max_duration_hours\": 8,\n    \"special_weather_duration_multiplier\": 0.5,\n    \"heavy_rain_cooldown_hours\": 2,\n    \"heavy_rain_restricted_targets\": [\"阴\", \"小雨\"]\n}",
         "editor_mode": true,
         "editor_language": "json"
     },
@@ -168,6 +176,14 @@
         "editor_mode": true,
         "editor_language": "json"
     },
+    "season_prompt_templates": {
+        "type": "text",
+        "description": "季节提示词模板",
+        "hint": "配置季节相关的系统提示词模板：season_template=季节描述模板（变量{season}表示季节名称，{season_desc}表示季节描述），enable_in_main_prompt=是否在主提示词中启用，enable_in_weather_prompt=是否在天气提示词中启用",
+        "default": "{\n    \"season_template\": \"当前是{season}，{season_desc}\",\n    \"enable_in_main_prompt\": true,\n    \"enable_in_weather_prompt\": true,\n    \"separator\": \"\\n\"\n}",
+        "editor_mode": true,
+        "editor_language": "json"
+    },
     "initial_weather": {
         "type": "string",
         "description": "初始天气",
@@ -184,14 +200,76 @@
     "initial_tiredness": {
         "type": "int",
         "description": "初始困倦指数",
-        "hint": "每个会话的初始困倦值（0-120）",
+        "hint": "每个会话的初始困倦值（0-150）",
         "default": 20
     },
     "sleep_threshold": {
         "type": "int",
         "description": "入睡阈值",
         "hint": "困倦指数达到此值时尝试入睡",
-        "default": 80
+        "default": 100
+    },
+    "force_sleep_threshold": {
+        "type": "int",
+        "description": "强制睡眠阈值",
+        "hint": "困倦指数达到此值时强制入睡，无视时间窗口",
+        "default": 120
+    },
+    "sleep_config": {
+        "type": "text",
+        "description": "睡眠系统配置",
+        "hint": "配置睡眠窗口、失眠概率、睡眠时长等参数",
+        "default": "{\n    \"night_sleep_window\": {\"start\": \"22:00\", \"end\": \"06:00\"},\n    \"nap_window\": {\"start\": \"13:00\", \"end\": \"15:00\"},\n    \"nap_duration_minutes\": 30,\n    \"max_night_sleep_hours\": 9,\n    \"min_night_sleep_hours\": 3,\n    \"insomnia_probability\": 0.1,\n    \"insomnia_probability_high\": 0.02,\n    \"base_wake_probability\": 0.15,\n    \"morning_wake_start\": \"06:30\"\n}",
+        "editor_mode": true,
+        "editor_language": "json"
+    },
+    "tiredness_factors_config": {
+        "type": "text",
+        "description": "困倦因子配置",
+        "hint": "配置不同时间段的困倦增加值、回复因子、活力系数等",
+        "default": "{\n    \"time_factors\": {\n        \"20:00-23:59\": 3,\n        \"00:00-02:59\": 2,\n        \"03:00-05:59\": 1,\n        \"06:00-11:59\": -2,\n        \"13:00-15:59\": 1,\n        \"16:00-19:59\": -1\n    },\n    \"reply_increment\": 0.5,\n    \"vitality_factor_divisor\": 200\n}",
+        "editor_mode": true,
+        "editor_language": "json"
+    },
+    "dream_config": {
+        "type": "text",
+        "description": "梦境生成配置",
+        "hint": "配置梦境生成相关参数：enable_dream_generation=是否启用梦境生成，max_dreams_per_night=每夜最大梦境数量，nightmare_check_interval=噩梦检查间隔(分钟)",
+        "default": "{\n    \"enable_dream_generation\": true,\n    \"max_dreams_per_night\": 7,\n    \"nightmare_check_interval\": 15,\n    \"nightmare_base_probability\": 0.1,\n    \"weather_nightmare_coefficients\": {\n        \"晴\": 1.0,\n        \"多云\": 1.0,\n        \"阴\": 1.5,\n        \"小雨\": 1.5,\n        \"中雨\": 1.2,\n        \"暴雨\": 2.0,\n        \"雪\": 1.0,\n        \"雷阵雨\": 2.0,\n        \"雾\": 1.3\n    }\n}",
+        "editor_mode": true,
+        "editor_language": "json"
+    },
+    "single_dream_prompt_template": {
+        "type": "text",
+        "description": "单个梦境生成Prompt模板",
+        "hint": "用于LLM生成单个梦境（模糊记得的最后一个梦），支持变量：{personality}=角色人格, {weather}=天气, {today_events}=今天发生的事情, {quality}=睡眠质量, {is_nightmare}=是否为噩梦",
+        "default": "请为角色生成一个模糊的梦境片段（这是醒来后模糊记得的最后一个梦）。\n\n【角色人格特质】\n{personality}\n\n【今天发生的事情/对话记忆】\n{today_events}\n\n【睡眠期间天气】{weather}\n\n【睡眠质量】{quality}/1.2\n【是否为噩梦】{is_nightmare}\n\n【梦境生成要求】\n1. 梦境必须体现角色的人格特质（如温柔的人会梦到温馨场景，焦虑的人会梦到追赶/迷失）\n2. 梦境应融入今天发生的事情或对话元素，但以扭曲、象征的方式呈现\n3. 梦境描述20-40字，模糊、片段化、像真实记忆\n4. 体现\"模糊记得\"的感觉，不要完整清晰的故事\n5. 天气影响梦境氛围（雨天=潮湿/阴暗/被困，晴天=明亮/自由/飞翔）\n6. 睡眠质量低时梦境更混乱、不连贯、跳跃\n7. 如果是噩梦，包含轻微的惊恐或不安感，与角色恐惧相关\n\n【示例】\n温柔型角色：\"梦见在花海中抱着一只小猫，阳光很暖...\"\n活泼型角色：\"梦见在云端奔跑，笑声回荡在彩虹之间...\"\n内向型角色：\"梦见在图书馆迷路，书架无限延伸...\"\n焦虑型角色：\"梦见赶不上火车，行李箱怎么也关不上...\"\n\n【输出格式】\n直接输出梦境描述，不要解释，不要加前缀。",
+        "editor_mode": true,
+        "editor_language": "text"
+    },
+    "insomnia_check_prompt_template": {
+        "type": "text",
+        "description": "失眠判断Prompt模板",
+        "hint": "用于LLM判断角色是否会失眠的提示词模板，支持变量：{personality}=角色设定, {weather}=天气, {tiredness}=困倦指数, {history}=对话历史",
+        "default": "请根据以下信息判断角色是否会失眠。\n\n【角色设定】\n{personality}\n\n【当前状态】\n- 困倦指数: {tiredness}/150\n- 当前天气: {weather}\n\n【最近对话历史】\n{history}\n\n【判断标准】\n失眠可能原因：\n1. 对话中提到了令人兴奋/焦虑/担忧的事情\n2. 天气因素（如雷雨、闷热）\n3. 角色性格容易多想、焦虑\n4. 有未完成的心事或牵挂\n5. 虽然困倦但大脑仍处于活跃状态\n\n【输出格式】\n请严格按以下格式输出：\n\"失眠|原因描述\" 或 \"入睡|\"\n\n示例：\n- \"失眠|刚才的对话让我太兴奋了，脑子里一直在想\"\n- \"失眠|外面在打雷，我有点害怕\"\n- \"入睡|\"\n\n请直接输出结果，不要解释。",
+        "editor_mode": true,
+        "editor_language": "text"
+    },
+    "wake_summary_prompt_template": {
+        "type": "text",
+        "description": "消息总结Prompt模板",
+        "hint": "用于LLM总结睡眠期间消息的提示词模板，支持变量：{messages}=消息列表",
+        "default": "请总结以下睡眠期间收到的消息（最后10条）：\n\n{messages}\n\n请用一句话简要总结用户的意图或内容，20-30字。直接输出总结，不要解释。",
+        "editor_mode": true,
+        "editor_language": "text"
+    },
+    "grumpy_config": {
+        "type": "text",
+        "description": "起床气配置",
+        "hint": "配置起床气触发条件和持续效果：duration_rounds=持续轮数, vitality_penalty=活力减值, attack_bonus=攻击倾向增加值",
+        "default": "{\n    \"duration_rounds\": 3,\n    \"vitality_penalty\": 20,\n    \"attack_bonus\": 30,\n    \"random_trigger_probability\": 0.15\n}",
+        "editor_mode": true,
+        "editor_language": "json"
     },
     "enable_admin_commands": {
         "type": "bool",

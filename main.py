@@ -82,7 +82,7 @@ class TimeWeatherSleepPlugin(Star):
                 sleep_config["tiredness_factors"] = (
                     self.config_manager.get_tiredness_factors()
                 )
-                self.sleep_module = SleepModule(sleep_config, self.data_manager)
+                self.sleep_module = SleepModule(sleep_config, self.data_manager, self.context)
                 logger.debug("睡眠困倦模块已初始化")
 
             self._initialized = True
@@ -198,28 +198,45 @@ class TimeWeatherSleepPlugin(Star):
                 if time_prompt:
                     dynamic_prompts.append(time_prompt)
 
+            # 季节提示词
+            if self.weather_module:
+                season_prompt = self.weather_module.generate_season_prompt()
+                if season_prompt:
+                    dynamic_prompts.append(season_prompt)
+
             # 天气提示词（使用LLM生成风格指令）
             if self.weather_module:
                 weather_prompt = await self.weather_module.generate_weather_prompt_with_style(session_id)
                 if weather_prompt:
                     dynamic_prompts.append(weather_prompt)
 
-            # 困倦状态提示词
+            # 困倦状态提示词（只在跨越阈值时注入，避免破坏缓存）
             if self.sleep_module:
-                tiredness = self.sleep_module.get_tiredness(session_id)
-                if tiredness >= 50:
-                    if tiredness < 80:
-                        dynamic_prompts.append(
-                            f"你感到有些困倦（困倦指数{tiredness}），说话可以稍微慢一点。"
-                        )
-                    elif tiredness < 100:
-                        dynamic_prompts.append(
-                            f"你感到很困（困倦指数{tiredness}），回复慵懒、偶尔打哈欠。"
-                        )
-                    else:
-                        dynamic_prompts.append(
-                            f"你极度困倦（困倦指数{tiredness}），回复极短或语无伦次。"
-                        )
+                tiredness_level = self.sleep_module.get_tiredness_level(session_id)
+                if tiredness_level == "mild":
+                    dynamic_prompts.append(
+                        "你感到有些困倦，说话可以稍微慢一点。"
+                    )
+                elif tiredness_level == "significant":
+                    dynamic_prompts.append(
+                        "你感到很困，回复慵懒、偶尔打哈欠。"
+                    )
+                elif tiredness_level == "extreme":
+                    dynamic_prompts.append(
+                        "你极度困倦，回复极短或语无伦次。"
+                    )
+
+            # 起床气效果提示词
+            if self.sleep_module:
+                is_grumpy, remaining = self.sleep_module.is_grumpy_active(session_id)
+                if is_grumpy:
+                    vitality_penalty = self.sleep_module.grumpy_vitality_penalty
+                    attack_bonus = self.sleep_module.grumpy_attack_bonus
+                    dynamic_prompts.append(
+                        f"你刚醒来还有起床气（剩余{remaining}轮对话），回复带有烦躁/抱怨语气，活力-{vitality_penalty}，攻击倾向+{attack_bonus}。"
+                    )
+                    # 减少剩余轮数
+                    self.sleep_module.decrement_grumpy_rounds(session_id)
 
             # 注入系统提示词
             if dynamic_prompts:
@@ -273,6 +290,15 @@ class TimeWeatherSleepPlugin(Star):
                     weather
                 )
 
+            # 获取情绪参数用于睡眠质量计算
+            melancholy = 0
+            anxiety = 0
+            if self.weather_module:
+                weather = self.weather_module.get_current_weather(session_id)
+                emotion = self.weather_module.get_emotion_params(weather)
+                melancholy = 50 if emotion.get("emotion") == "惆怅" else 0
+                anxiety = 50 if emotion.get("emotion") == "焦躁" else 0
+
             # 更新困倦指数
             if self.sleep_module:
                 tiredness = self.sleep_module.update_tiredness(
@@ -284,7 +310,31 @@ class TimeWeatherSleepPlugin(Star):
 
                 # 检查是否需要尝试入睡（困倦>=100才进入睡眠）
                 if tiredness >= 100:
-                    sleep_state, msg = self.sleep_module.try_sleep(session_id)
+                    # 获取角色设定用于失眠判断
+                    personality = ""
+                    try:
+                        if hasattr(event, "extra") and event.extra:
+                            personality = event.extra.get("personality_description", "")
+                    except Exception:
+                        pass
+
+                    # 传入额外参数用于睡眠质量计算和失眠判断
+                    sleep_state, msg = await self.sleep_module.try_sleep(
+                        session_id,
+                        weather=self.weather_module.get_current_weather(session_id) if self.weather_module else "晴",
+                        vitality=vitality,
+                        melancholy=melancholy,
+                        anxiety=anxiety,
+                        personality=personality,
+                    )
+
+                    if sleep_state == SleepState.INSOMNIA:
+                        # 失眠了，发送失眠提示
+                        insomnia_reply = msg if msg else "有点睡不着..."
+                        await event.send(MessageChain([Plain(insomnia_reply)]))
+                        # 不阻止事件，继续正常对话
+                        return
+
                     if sleep_state in [SleepState.SLEEPING, SleepState.NAPPING]:
                         # 进入睡眠，发送提示（只发送一次）
                         await event.send(
@@ -319,33 +369,63 @@ class TimeWeatherSleepPlugin(Star):
                 },
             )
 
+            # 获取当前天气用于噩梦检查
+            current_weather = "晴"
+            if self.weather_module:
+                current_weather = self.weather_module.get_current_weather(session_id)
+
             # 检查是否应该醒来
             should_wake, reason = self.sleep_module.check_wake_up(
-                session_id, message_content, is_consecutive=False
+                session_id, message_content, is_consecutive=False, weather=current_weather
             )
 
             if should_wake:
-                # 醒来流程
-                wake_info = self.sleep_module.wake_up(
-                    session_id, interrupted=(reason == "被吵醒")
+                # 获取角色设定用于梦境生成
+                personality = ""
+                try:
+                    if hasattr(event, "extra") and event.extra:
+                        personality = event.extra.get("personality_description", "")
+                except Exception:
+                    pass
+
+                # 醒来流程（异步，包含梦境生成）
+                wake_info = await self.sleep_module.wake_up(
+                    session_id,
+                    interrupted=(reason in ["被吵醒", "噩梦惊醒"]),
+                    personality=personality,
+                    weather=current_weather,
                 )
 
                 # 构建醒来回复
                 reply_parts = []
 
-                if wake_info["grumpy"]:
+                # 根据醒来原因和起床气构建回复
+                if wake_info["nightmare_wake"]:
+                    reply_parts.append("啊！（惊恐地坐起）...刚才的噩梦...")
+                elif wake_info["grumpy"]:
                     reply_parts.append("啧...才几点啊...（揉眼睛）")
                 else:
                     reply_parts.append("嗯...我醒了...")
 
-                if wake_info["messages_count"] > 0:
+                # 添加消息总结
+                if wake_info.get("message_summary"):
+                    reply_parts.append(f"{wake_info['message_summary']}")
+                elif wake_info["messages_count"] > 0:
                     reply_parts.append(f"你发了{wake_info['messages_count']}条消息...")
 
-                if (
-                    wake_info["dreams_count"] > 0
-                    and self.config_manager.enable_sleep_module
-                ):
-                    reply_parts.append("我好像做了几个梦...")
+                # 添加梦境回忆（只模糊记得最后一个梦）
+                dream = wake_info.get("dream")
+                if dream:
+                    dream_content = dream["content"]
+                    if wake_info["nightmare_wake"] or dream.get("is_nightmare"):
+                        # 噩梦
+                        reply_parts.append(f"我梦见...{dream_content}...吓死我了...")
+                    else:
+                        # 正常梦境，模糊记得
+                        reply_parts.append(f"我依稀记得梦到{dream_content}")
+                elif wake_info.get("has_dream") is False and wake_info["sleep_duration"] >= 1.5:
+                    # 睡够了时间但没有梦（或记不清了）
+                    reply_parts.append("睡得好沉，什么都不记得了...")
 
                 await event.send(MessageChain([Plain(" ".join(reply_parts))]))
             else:

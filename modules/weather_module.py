@@ -5,7 +5,7 @@
 """
 
 import random
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from astrbot.api import logger
@@ -44,23 +44,57 @@ class WeatherModule:
         """
         self.config = config
         self.data_manager = data_manager
-        self.weather_chain = config.get("weather_chain", self.DEFAULT_WEATHER_CHAIN)
-        self.special_weathers = config.get("special_weathers", self.SPECIAL_WEATHERS)
+
+        # 天气链配置
+        weather_chain_config = config.get("weather_chain_config", {})
+        self.weather_chain = weather_chain_config.get("main_chain", self.DEFAULT_WEATHER_CHAIN)
+        self.special_weathers = weather_chain_config.get("special_weathers", self.SPECIAL_WEATHERS)
+        self.special_weather_seasons = weather_chain_config.get("special_weather_seasons", {
+            "雪": ["winter"],
+            "雷阵雨": ["spring", "summer"],
+            "雾": ["autumn", "winter"]
+        })
+        self.special_weather_trigger_probability = weather_chain_config.get("special_weather_trigger_probability", 0.1)
         self.initial_weather = config.get("initial_weather", "晴")
-        self.max_changes_per_day = config.get("max_changes_per_day", 4)
-        self.prob_min = config.get("change_probability_min", 0.05)
-        self.prob_max = config.get("change_probability_max", 0.15)
-        self.consecutive_same_threshold = config.get("consecutive_same_threshold", 3)
-        self.night_probability_multiplier = config.get("night_probability_multiplier", 0.5)
-        self.night_hours = config.get("night_hours", [0, 1, 2, 3, 4])
-        self.heavy_rain_cooldown_hours = config.get("heavy_rain_cooldown_hours", 2)
-        self.special_weather_trigger_probability = config.get("special_weather_trigger_probability", 0.05)
-        self.heavy_rain_restricted_targets = config.get("heavy_rain_restricted_targets", ["阴", "小雨"])
+
+        # 季节系统配置
+        season_config = config.get("season_config", {})
+        self.season_enable = season_config.get("enable", True)
+        self.season_hemisphere = season_config.get("hemisphere", "northern")
+        self.seasons = season_config.get("seasons", {
+            "spring": [3, 4, 5],
+            "summer": [6, 7, 8],
+            "autumn": [9, 10, 11],
+            "winter": [12, 1, 2]
+        })
+        self.season_change_coefficients = season_config.get("season_change_coefficients", {
+            "spring": 1.2,
+            "summer": 0.8,
+            "autumn": 1.0,
+            "winter": 0.6
+        })
+        self.season_templates = season_config.get("season_templates", {
+            "spring": "春天，万物复苏，你感到充满活力。",
+            "summer": "夏天，阳光明媚，你感到热情奔放。",
+            "autumn": "秋天，落叶飘零，你感到些许惆怅。",
+            "winter": "冬天，寒风凛冽，你感到沉静内敛。"
+        })
+
+        # 天气变化时长配置（新机制）
+        duration_config = config.get("weather_change_duration_config", {})
+        self.min_duration_hours = duration_config.get("min_duration_hours", 2)
+        self.max_duration_hours = duration_config.get("max_duration_hours", 8)
+        self.special_weather_duration_multiplier = duration_config.get("special_weather_duration_multiplier", 0.5)
+        self.heavy_rain_cooldown_hours = duration_config.get("heavy_rain_cooldown_hours", 2)
+        self.heavy_rain_restricted_targets = duration_config.get("heavy_rain_restricted_targets", ["阴", "小雨"])
+
+        # 情绪映射和系数
         self.enable_emotion = config.get("enable_emotion_mapping", True)
         self.enable_style = config.get("enable_style_instruction", True)
         self.emotion_map = config.get("emotion_mapping", self.DEFAULT_EMOTION_MAP)
         self.weather_coefficients = config.get("weather_coefficients", self.DEFAULT_WEATHER_COEFFICIENTS)
 
+        # LLM风格生成配置
         self.enable_llm_style = config.get("enable_llm_style", True)
         self.llm_style_cache_ttl = config.get("llm_style_cache_ttl_hours", 24)
         self.llm_style_system_prompt = config.get("llm_style_system_prompt", "")
@@ -74,6 +108,13 @@ class WeatherModule:
             "full_template": "{weather_desc}{emotion_desc}{style_desc}",
             "separator": "\n"
         })
+
+        # 季节提示词模板
+        season_prompt_config = config.get("season_prompt_templates", {})
+        self.season_prompt_template = season_prompt_config.get("season_template", "当前是{season}，{season_desc}")
+        self.season_enable_in_main = season_prompt_config.get("enable_in_main_prompt", True)
+        self.season_enable_in_weather = season_prompt_config.get("enable_in_weather_prompt", True)
+        self.season_prompt_separator = season_prompt_config.get("separator", "\n")
 
         self._session_states: dict[str, dict[str, Any]] = {}
         self._llm_style_cache: dict[str, tuple[str, datetime]] = {}
@@ -94,11 +135,22 @@ class WeatherModule:
                 data = self.data_manager.get_session_data(session_id)
                 if "weather_state" in data:
                     weather_data = data.get("weather_state", {})
-                    last_change_date_str = weather_data.get("last_change_date")
-                    last_change_date = date.today()
-                    if last_change_date_str:
+
+                    # 解析天气开始时间
+                    weather_start_time = datetime.now()
+                    start_time_str = weather_data.get("weather_start_time")
+                    if start_time_str:
                         try:
-                            last_change_date = datetime.fromisoformat(last_change_date_str).date()
+                            weather_start_time = datetime.fromisoformat(start_time_str)
+                        except Exception:
+                            pass
+
+                    # 解析计划变化时间
+                    planned_change_time = None
+                    change_time_str = weather_data.get("planned_change_time")
+                    if change_time_str:
+                        try:
+                            planned_change_time = datetime.fromisoformat(change_time_str)
                         except Exception:
                             pass
 
@@ -112,9 +164,8 @@ class WeatherModule:
 
                     self._session_states[session_id] = {
                         "current_weather": weather_data.get("current_weather", self.initial_weather),
-                        "changes_today": weather_data.get("changes_today", 0),
-                        "last_change_date": last_change_date,
-                        "consecutive_same": weather_data.get("consecutive_same", 0),
+                        "weather_start_time": weather_start_time,
+                        "planned_change_time": planned_change_time,
                         "last_heavy_rain_time": last_heavy_rain_time,
                     }
                     logger.debug(f"[WeatherModule] 已加载会话 {session_id} 的天气状态")
@@ -126,11 +177,12 @@ class WeatherModule:
         if session_id not in self._session_states:
             loaded = self._load_session_from_file(session_id)
             if not loaded:
+                # 新会话，初始化天气状态
+                now = datetime.now()
                 self._session_states[session_id] = {
                     "current_weather": self.initial_weather,
-                    "changes_today": 0,
-                    "last_change_date": date.today(),
-                    "consecutive_same": 0,
+                    "weather_start_time": now,
+                    "planned_change_time": None,  # 将在第一次检查时设置
                     "last_heavy_rain_time": None,
                 }
                 logger.debug(f"[WeatherModule] 创建新会话天气状态: {session_id}")
@@ -144,11 +196,21 @@ class WeatherModule:
             data = self.data_manager.get_session_data(session_id)
             weather_data = data.get("weather_state", {})
             if "current_weather" in weather_data:
-                last_change_date_str = weather_data.get("last_change_date")
-                last_change_date = date.today()
-                if last_change_date_str:
+                # 解析天气开始时间
+                weather_start_time = datetime.now()
+                start_time_str = weather_data.get("weather_start_time")
+                if start_time_str:
                     try:
-                        last_change_date = datetime.fromisoformat(last_change_date_str).date()
+                        weather_start_time = datetime.fromisoformat(start_time_str)
+                    except Exception:
+                        pass
+
+                # 解析计划变化时间
+                planned_change_time = None
+                change_time_str = weather_data.get("planned_change_time")
+                if change_time_str:
+                    try:
+                        planned_change_time = datetime.fromisoformat(change_time_str)
                     except Exception:
                         pass
 
@@ -162,9 +224,8 @@ class WeatherModule:
 
                 self._session_states[session_id] = {
                     "current_weather": weather_data.get("current_weather", self.initial_weather),
-                    "changes_today": weather_data.get("changes_today", 0),
-                    "last_change_date": last_change_date,
-                    "consecutive_same": weather_data.get("consecutive_same", 0),
+                    "weather_start_time": weather_start_time,
+                    "planned_change_time": planned_change_time,
                     "last_heavy_rain_time": last_heavy_rain_time,
                 }
                 logger.debug(f"[WeatherModule] 从文件加载会话 {session_id} 天气: {weather_data.get('current_weather')}")
@@ -179,17 +240,20 @@ class WeatherModule:
             return
         try:
             state = self._session_states.get(session_id, {})
-            last_change_date = state.get("last_change_date")
-            last_change_date_str = last_change_date.isoformat() if last_change_date else None
+
+            weather_start_time = state.get("weather_start_time")
+            start_time_str = weather_start_time.isoformat() if weather_start_time else None
+
+            planned_change_time = state.get("planned_change_time")
+            change_time_str = planned_change_time.isoformat() if planned_change_time else None
 
             last_heavy_rain_time = state.get("last_heavy_rain_time")
             heavy_rain_str = last_heavy_rain_time.isoformat() if last_heavy_rain_time else None
 
             weather_data = {
                 "current_weather": state.get("current_weather", self.initial_weather),
-                "changes_today": state.get("changes_today", 0),
-                "last_change_date": last_change_date_str,
-                "consecutive_same": state.get("consecutive_same", 0),
+                "weather_start_time": start_time_str,
+                "planned_change_time": change_time_str,
                 "last_heavy_rain_time": heavy_rain_str,
             }
             self.data_manager.update_session_data(session_id, "weather_state", weather_data)
@@ -207,6 +271,128 @@ class WeatherModule:
         state = self._get_session_state(session_id)
         return state["current_weather"]
 
+    def get_current_season(self, dt: datetime | None = None) -> str:
+        """
+        获取当前季节
+
+        Args:
+            dt: 日期时间，默认为当前时间
+
+        Returns:
+            季节名称：spring/summer/autumn/winter
+        """
+        if not self.season_enable:
+            return "spring"
+
+        if dt is None:
+            dt = datetime.now()
+
+        month = dt.month
+
+        # 根据半球判断季节
+        if self.season_hemisphere == "southern":
+            # 南半球季节相反
+            if month in [12, 1, 2]:
+                return "summer"
+            elif month in [3, 4, 5]:
+                return "autumn"
+            elif month in [6, 7, 8]:
+                return "winter"
+            else:
+                return "spring"
+        else:
+            # 北半球（默认）
+            if month in [3, 4, 5]:
+                return "spring"
+            elif month in [6, 7, 8]:
+                return "summer"
+            elif month in [9, 10, 11]:
+                return "autumn"
+            else:
+                return "winter"
+
+    def get_season_change_coefficient(self, dt: datetime | None = None) -> float:
+        """
+        获取当前季节的天气变化系数
+
+        Args:
+            dt: 日期时间，默认为当前时间
+
+        Returns:
+            变化系数（越大变化越快）
+        """
+        season = self.get_current_season(dt)
+        return self.season_change_coefficients.get(season, 1.0)
+
+    def get_season_template(self, dt: datetime | None = None) -> str:
+        """
+        获取当前季节的描述模板
+
+        Args:
+            dt: 日期时间，默认为当前时间
+
+        Returns:
+            季节描述字符串
+        """
+        season = self.get_current_season(dt)
+        return self.season_templates.get(season, "")
+
+    def generate_season_prompt(self, dt: datetime | None = None) -> str:
+        """
+        生成季节相关的提示词
+
+        Args:
+            dt: 日期时间，默认为当前时间
+
+        Returns:
+            季节提示词字符串
+        """
+        if not self.season_enable:
+            return ""
+
+        if dt is None:
+            dt = datetime.now()
+
+        season = self.get_current_season(dt)
+        season_desc = self.get_season_template(dt)
+
+        # 季节名称映射（中文）
+        season_names = {
+            "spring": "春天",
+            "summer": "夏天",
+            "autumn": "秋天",
+            "winter": "冬天"
+        }
+        season_name = season_names.get(season, season)
+
+        return self.season_prompt_template.format(
+            season=season_name,
+            season_desc=season_desc
+        )
+
+    def get_available_special_weathers(self, dt: datetime | None = None) -> list[str]:
+        """
+        获取当前季节可用的特殊天气
+
+        Args:
+            dt: 日期时间，默认为当前时间
+
+        Returns:
+            可用的特殊天气列表
+        """
+        if not self.season_enable:
+            return self.special_weathers
+
+        current_season = self.get_current_season(dt)
+        available = []
+
+        for weather in self.special_weathers:
+            allowed_seasons = self.special_weather_seasons.get(weather, [])
+            if current_season in allowed_seasons:
+                available.append(weather)
+
+        return available
+
     async def set_weather(self, session_id: str, weather: str) -> bool:
         """
         手动设置天气（仅管理员可用）
@@ -223,20 +409,53 @@ class WeatherModule:
 
         state = self._get_session_state(session_id)
         old_weather = state["current_weather"]
+
+        if old_weather == weather:
+            return True
+
+        now = datetime.now()
         state["current_weather"] = weather
-        state["consecutive_same"] = 0
+        state["weather_start_time"] = now
+        # 重新计算计划变化时间
+        state["planned_change_time"] = self._calculate_next_change_time(weather, now)
 
         if weather == "暴雨":
-            state["last_heavy_rain_time"] = datetime.now()
+            state["last_heavy_rain_time"] = now
 
         self._save_session_state(session_id, state)
 
-        if old_weather != weather:
-            self._invalidate_style_cache(weather)
-            logger.info(f"[WeatherModule] 管理员设置天气：{old_weather} -> {weather}")
-            await self._generate_and_cache_style_on_change(weather)
+        self._invalidate_style_cache(weather)
+        logger.info(f"[WeatherModule] 管理员设置天气：{old_weather} -> {weather}")
+        await self._generate_and_cache_style_on_change(weather)
 
         return True
+
+    def _calculate_next_change_time(self, weather: str, start_time: datetime | None = None) -> datetime:
+        """
+        计算下一次天气变化的时间
+
+        Args:
+            weather: 当前天气
+            start_time: 开始时间，默认为当前时间
+
+        Returns:
+            计划变化时间
+        """
+        if start_time is None:
+            start_time = datetime.now()
+
+        # 基础时长（小时）在最小和最大之间随机
+        base_duration = random.uniform(self.min_duration_hours, self.max_duration_hours)
+
+        # 特殊天气时长乘数
+        if weather in self.special_weathers:
+            base_duration *= self.special_weather_duration_multiplier
+
+        # 季节变化系数（系数越大，变化越快，时长越短）
+        season_coefficient = self.get_season_change_coefficient(start_time)
+        actual_duration = base_duration / season_coefficient
+
+        return start_time + timedelta(hours=actual_duration)
 
     async def _generate_and_cache_style_on_change(self, weather: str):
         """
@@ -399,7 +618,10 @@ class WeatherModule:
         self, session_id: str, dt: datetime | None = None
     ) -> tuple[str, bool]:
         """
-        更新天气（根据概率变化）
+        更新天气（基于时长机制）
+
+        天气会在达到计划时长后向天气链两边随机变化。
+        时长受季节系数影响：系数越大，变化越快。
 
         Args:
             session_id: 会话ID
@@ -412,55 +634,59 @@ class WeatherModule:
             dt = datetime.now()
 
         state = self._get_session_state(session_id)
+        current_weather = state["current_weather"]
 
-        current_date = date.today()
-        if state["last_change_date"] != current_date:
-            state["changes_today"] = 0
-            state["last_change_date"] = current_date
-            state["consecutive_same"] = 0
-
-        if state["changes_today"] >= self.max_changes_per_day:
-            return state["current_weather"], False
-
-        prob = random.uniform(self.prob_min, self.prob_max)
-
-        if state["consecutive_same"] >= self.consecutive_same_threshold:
-            prob *= 2
-
-        if dt.hour in self.night_hours:
-            prob *= self.night_probability_multiplier
-
-        if random.random() > prob:
-            state["consecutive_same"] += 1
+        # 如果是新会话或首次检查，设置计划变化时间
+        if state["planned_change_time"] is None:
+            state["planned_change_time"] = self._calculate_next_change_time(current_weather, dt)
             self._save_session_state(session_id, state)
-            return state["current_weather"], False
+            logger.debug(f"[WeatherModule] 初始化天气变化计划：{current_weather} 将在 {state['planned_change_time']} 后变化")
+            return current_weather, False
 
-        new_weather = self._select_new_weather(state["current_weather"], state, dt)
+        # 检查是否到达计划变化时间
+        if dt < state["planned_change_time"]:
+            # 还未到变化时间
+            return current_weather, False
 
-        if new_weather == state["current_weather"]:
-            state["consecutive_same"] += 1
-        else:
-            old_weather = state["current_weather"]
-            state["current_weather"] = new_weather
-            state["changes_today"] += 1
-            state["consecutive_same"] = 0
+        # 到达变化时间，选择新天气
+        new_weather = self._select_new_weather(current_weather, state, dt)
 
-            if new_weather == "暴雨":
-                state["last_heavy_rain_time"] = datetime.now()
+        if new_weather == current_weather:
+            # 如果随机到相同天气，重新计算时间
+            state["planned_change_time"] = self._calculate_next_change_time(current_weather, dt)
+            self._save_session_state(session_id, state)
+            return current_weather, False
 
-            self._invalidate_style_cache(new_weather)
-            logger.info(f"[WeatherModule] 天气自动变化：{old_weather} -> {new_weather}")
+        # 天气变化
+        old_weather = current_weather
+        state["current_weather"] = new_weather
+        state["weather_start_time"] = dt
+        state["planned_change_time"] = self._calculate_next_change_time(new_weather, dt)
 
-            import asyncio
-            asyncio.create_task(self._generate_and_cache_style_on_change(new_weather))
+        if new_weather == "暴雨":
+            state["last_heavy_rain_time"] = dt
+
+        self._invalidate_style_cache(new_weather)
+        logger.info(f"[WeatherModule] 天气自动变化：{old_weather} -> {new_weather} (当前季节: {self.get_current_season(dt)}, 系数: {self.get_season_change_coefficient(dt):.1f})")
+
+        import asyncio
+        asyncio.create_task(self._generate_and_cache_style_on_change(new_weather))
 
         self._save_session_state(session_id, state)
-        return new_weather, new_weather != state["current_weather"] or state["consecutive_same"] == 0
+        return new_weather, True
 
     def _select_new_weather(
-        self, current: str, state: dict[str, Any], dt: datetime
+        self, current: str, state: dict[str, Any], dt: datetime | None = None
     ) -> str:
-        """根据当前天气选择新天气"""
+        """
+        根据当前天气选择新天气
+
+        向天气链两边随机变化，特殊天气只在特定季节出现。
+        """
+        if dt is None:
+            dt = datetime.now()
+
+        # 检查暴雨冷却时间
         if state["last_heavy_rain_time"] is not None:
             time_since_heavy_rain = (
                 datetime.now() - state["last_heavy_rain_time"]
@@ -468,6 +694,7 @@ class WeatherModule:
             if time_since_heavy_rain < self.heavy_rain_cooldown_hours:
                 return random.choice(self.heavy_rain_restricted_targets)
 
+        # 主天气链：向两边变化
         if current in self.weather_chain:
             idx = self.weather_chain.index(current)
             candidates = []
@@ -477,12 +704,16 @@ class WeatherModule:
             if idx < len(self.weather_chain) - 1:
                 candidates.append(self.weather_chain[idx + 1])
 
+            # 有一定概率触发特殊天气（但只在特定季节）
             if random.random() < self.special_weather_trigger_probability:
-                candidates.extend(self.special_weathers)
+                available_special = self.get_available_special_weathers(dt)
+                if available_special:
+                    candidates.extend(available_special)
 
             if candidates:
                 return random.choice(candidates)
 
+        # 特殊天气：回到主链
         if current in self.special_weathers:
             return random.choice(self.weather_chain)
 
@@ -635,6 +866,5 @@ class WeatherModule:
         return {
             "current_weather": weather,
             "emotion": self.get_emotion_params(weather),
-            "changes_today": state["changes_today"],
             "weather_coefficient": self.get_weather_coefficient(weather),
         }
