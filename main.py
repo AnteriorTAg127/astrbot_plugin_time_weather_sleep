@@ -4,7 +4,9 @@
 为Bot提供拟人化的时间感知、虚拟天气系统和睡眠困倦机制。
 """
 
+import asyncio
 from datetime import datetime
+from typing import Any
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
@@ -17,13 +19,14 @@ from .modules.time_module import TimeModule
 from .modules.weather_module import WeatherModule
 from .utils.config_manager import ConfigManager
 from .utils.data_manager import DataManager
+from .utils.rate_limiter import RateLimiter
 
 
 @register(
     "astrbot_plugin_time_weather_sleep",
     "AnteriorTAg127",
     "时间天气睡眠感知插件 - 提供拟人化的时间感知、虚拟天气系统和睡眠困倦机制",
-    "v1.0.0",
+    "v1.0.1",
 )
 class TimeWeatherSleepPlugin(Star):
     """时间天气睡眠感知插件主类"""
@@ -49,6 +52,11 @@ class TimeWeatherSleepPlugin(Star):
         self.time_module: TimeModule | None = None
         self.weather_module: WeatherModule | None = None
         self.sleep_module: SleepModule | None = None
+
+        # 初始化限流器
+        self._weather_llm_limiter = RateLimiter(max_calls=5, time_window=60.0)
+        self._sleep_reply_lock: dict[str, asyncio.Lock] = {}
+        self._sleep_reply_pending: dict[str, bool] = {}
 
         # 初始化标志
         self._initialized = False
@@ -88,6 +96,9 @@ class TimeWeatherSleepPlugin(Star):
             self._initialized = True
             logger.info("时间天气睡眠感知插件初始化完成")
 
+        except (ValueError, KeyError, TypeError) as e:
+            logger.error(f"插件初始化配置错误: {e}")
+            raise
         except Exception as e:
             logger.error(f"插件初始化失败: {e}")
             raise
@@ -131,7 +142,7 @@ class TimeWeatherSleepPlugin(Star):
             # 尝试从上下文中获取当前人格
             if hasattr(event, "extra") and event.extra:
                 return event.extra.get("personality_id")
-        except Exception:
+        except (AttributeError, TypeError):
             pass
         return None
 
@@ -206,13 +217,24 @@ class TimeWeatherSleepPlugin(Star):
 
             # 天气提示词（使用LLM生成风格指令）
             if self.weather_module:
-                weather_prompt = await self.weather_module.generate_weather_prompt_with_style(session_id)
-                if weather_prompt:
-                    dynamic_prompts.append(weather_prompt)
+                # 限流检查
+                if await self._weather_llm_limiter.acquire():
+                    weather_prompt = await self.weather_module.generate_weather_prompt_with_style(session_id)
+                    if weather_prompt:
+                        dynamic_prompts.append(weather_prompt)
+                else:
+                    # 限流时使用默认风格
+                    weather_prompt = self.weather_module.generate_weather_prompt(session_id)
+                    if weather_prompt:
+                        dynamic_prompts.append(weather_prompt)
 
             # 困倦状态提示词（只在跨越阈值时注入，避免破坏缓存）
             if self.sleep_module:
                 tiredness_level = self.sleep_module.get_tiredness_level(session_id)
+                mild_threshold = self.sleep_module.tiredness_thresholds.get("mild", 50)
+                significant_threshold = self.sleep_module.tiredness_thresholds.get("significant", 80)
+                extreme_threshold = self.sleep_module.tiredness_thresholds.get("extreme", 100)
+
                 if tiredness_level == "mild":
                     dynamic_prompts.append(
                         "你感到有些困倦，说话可以稍微慢一点。"
@@ -246,6 +268,8 @@ class TimeWeatherSleepPlugin(Star):
                 if self.config_manager.debug_mode:
                     logger.debug(f"已注入动态提示词: {prompt_text[:100]}...")
 
+        except (AttributeError, KeyError, TypeError) as e:
+            logger.error(f"注入系统提示词时配置错误: {e}")
         except Exception as e:
             logger.error(f"注入系统提示词时出错: {e}")
 
@@ -275,7 +299,7 @@ class TimeWeatherSleepPlugin(Star):
                 old_weather = self.weather_module.get_current_weather(session_id)
                 new_weather, changed = self.weather_module.update_weather(session_id)
                 if changed:
-                    logger.info(f"[WeatherModule] 会话 {session_id} 天气变化: {old_weather} -> {new_weather}")
+                    logger.debug(f"[WeatherModule] 会话 {session_id} 天气变化: {old_weather} -> {new_weather}")
                     if self.config_manager.debug_mode:
                         logger.debug(f"会话 {session_id} 天气变为: {new_weather}，将触发LLM风格指令生成")
 
@@ -309,13 +333,13 @@ class TimeWeatherSleepPlugin(Star):
                 )
 
                 # 检查是否需要尝试入睡（困倦>=100才进入睡眠）
-                if tiredness >= 100:
+                if tiredness >= self.sleep_module.sleep_threshold:
                     # 获取角色设定用于失眠判断
                     personality = ""
                     try:
                         if hasattr(event, "extra") and event.extra:
                             personality = event.extra.get("personality_description", "")
-                    except Exception:
+                    except (AttributeError, TypeError):
                         pass
 
                     # 传入额外参数用于睡眠质量计算和失眠判断
@@ -344,6 +368,8 @@ class TimeWeatherSleepPlugin(Star):
                         event.stop_event()
                         return
 
+        except (AttributeError, KeyError, TypeError) as e:
+            logger.error(f"处理消息时配置错误: {e}")
         except Exception as e:
             logger.error(f"处理消息时出错: {e}")
 
@@ -385,7 +411,7 @@ class TimeWeatherSleepPlugin(Star):
                 try:
                     if hasattr(event, "extra") and event.extra:
                         personality = event.extra.get("personality_description", "")
-                except Exception:
+                except (AttributeError, TypeError):
                     pass
 
                 # 醒来流程（异步，包含梦境生成）
@@ -429,11 +455,51 @@ class TimeWeatherSleepPlugin(Star):
 
                 await event.send(MessageChain([Plain(" ".join(reply_parts))]))
             else:
-                # 继续睡眠
-                await event.send(MessageChain([Plain("Zzz...")]))
+                # 继续睡眠 - 使用锁避免并发回复
+                await self._send_sleep_reply(event, session_id)
 
+        except (AttributeError, KeyError, TypeError) as e:
+            logger.error(f"处理睡眠消息时配置错误: {e}")
         except Exception as e:
             logger.error(f"处理睡眠消息时出错: {e}")
+
+    async def _send_sleep_reply(self, event: AstrMessageEvent, session_id: str):
+        """
+        发送睡眠回复（带锁避免并发刷屏）
+
+        Args:
+            event: 消息事件
+            session_id: 会话ID
+        """
+        # 初始化锁
+        if session_id not in self._sleep_reply_lock:
+            self._sleep_reply_lock[session_id] = asyncio.Lock()
+            self._sleep_reply_pending[session_id] = False
+
+        # 如果已经有待处理的回复，跳过
+        if self._sleep_reply_pending.get(session_id, False):
+            return
+
+        async with self._sleep_reply_lock[session_id]:
+            # 双重检查
+            if self._sleep_reply_pending.get(session_id, False):
+                return
+
+            self._sleep_reply_pending[session_id] = True
+
+            try:
+                # 获取随机睡眠回复
+                if self.sleep_module:
+                    reply = self.sleep_module.get_random_sleep_reply()
+                else:
+                    reply = "Zzz..."
+
+                await event.send(MessageChain([Plain(reply)]))
+
+                # 延迟重置标志，避免短时间内多次回复
+                await asyncio.sleep(2.0)
+            finally:
+                self._sleep_reply_pending[session_id] = False
 
     @filter.on_llm_response()
     async def on_llm_response(self, event: AstrMessageEvent, resp: LLMResponse):
@@ -452,7 +518,7 @@ class TimeWeatherSleepPlugin(Star):
         try:
             if self.sleep_module and self.sleep_module.is_sleeping(session_id):
                 # 睡眠期间，替换LLM响应为睡眠提示
-                resp.completion_text = "Zzz..."
+                resp.completion_text = self.sleep_module.get_random_sleep_reply()
                 return
 
             if self.sleep_module:
@@ -475,6 +541,8 @@ class TimeWeatherSleepPlugin(Star):
                     weather_coefficient=weather_coefficient,
                 )
 
+        except (AttributeError, KeyError, TypeError) as e:
+            logger.error(f"更新困倦指数时配置错误: {e}")
         except Exception as e:
             logger.error(f"更新困倦指数时出错: {e}")
 
@@ -530,6 +598,9 @@ class TimeWeatherSleepPlugin(Star):
 
             yield event.plain_result("\n".join(status_parts))
 
+        except (AttributeError, KeyError, TypeError) as e:
+            logger.error(f"获取状态时配置错误: {e}")
+            yield event.plain_result(f"获取状态时出错: {e}")
         except Exception as e:
             logger.error(f"获取状态时出错: {e}")
             yield event.plain_result(f"获取状态时出错: {e}")
@@ -603,6 +674,9 @@ class TimeWeatherSleepPlugin(Star):
             else:
                 yield event.plain_result(f"未知参数: {param}")
 
+        except (ValueError, KeyError, TypeError) as e:
+            logger.error(f"设置状态时配置错误: {e}")
+            yield event.plain_result(f"设置状态时出错: {e}")
         except Exception as e:
             logger.error(f"设置状态时出错: {e}")
             yield event.plain_result(f"设置状态时出错: {e}")
@@ -639,10 +713,16 @@ class TimeWeatherSleepPlugin(Star):
 
             yield event.plain_result("已重置当前会话的所有感知状态。")
 
+        except (OSError, IOError) as e:
+            logger.error(f"重置状态时IO错误: {e}")
+            yield event.plain_result(f"重置状态时出错: {e}")
         except Exception as e:
             logger.error(f"重置状态时出错: {e}")
             yield event.plain_result(f"重置状态时出错: {e}")
 
     async def terminate(self):
         """插件销毁时调用"""
+        # 刷新所有待保存的数据
+        if self.data_manager:
+            await self.data_manager.flush()
         logger.info("时间天气睡眠感知插件已卸载")

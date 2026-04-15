@@ -231,6 +231,14 @@
         "editor_mode": true,
         "editor_language": "json"
     },
+    "tiredness_thresholds_config": {
+        "type": "text",
+        "description": "困倦等级阈值配置",
+        "hint": "配置困倦等级划分阈值：mild=轻度困倦阈值，significant=显著困倦阈值，extreme=极度困倦阈值",
+        "default": "{\n    \"mild\": 50,\n    \"significant\": 80,\n    \"extreme\": 100\n}",
+        "editor_mode": true,
+        "editor_language": "json"
+    },
     "dream_config": {
         "type": "text",
         "description": "梦境生成配置",

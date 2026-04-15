@@ -416,6 +416,14 @@ class ConfigManager:
         }
         sleep_config = self._parse_json_config("sleep_config", default_sleep_config)
 
+        # 解析困倦等级阈值配置
+        default_tiredness_thresholds = {
+            "mild": 50,
+            "significant": 80,
+            "extreme": 100,
+        }
+        tiredness_thresholds = self._parse_json_config("tiredness_thresholds_config", default_tiredness_thresholds)
+
         # 解析梦境配置
         default_dream_config = {
             "enable_dream_generation": True,
@@ -480,6 +488,8 @@ class ConfigManager:
             "initial_tiredness": self._config.get("initial_tiredness", 20),
             "sleep_threshold": self._config.get("sleep_threshold", 100),
             "force_sleep_threshold": self._config.get("force_sleep_threshold", 120),
+            # 困倦等级阈值配置
+            "tiredness_thresholds": tiredness_thresholds,
             # 睡眠系统配置
             "night_sleep_window": sleep_config.get("night_sleep_window", default_sleep_config["night_sleep_window"]),
             "nap_window": sleep_config.get("nap_window", default_sleep_config["nap_window"]),

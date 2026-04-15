@@ -145,6 +145,17 @@ class SleepModule:
         SleepStage.REM: 0.9,
     }
 
+    # 睡眠回复随机选项
+    SLEEP_REPLIES = [
+        "Zzz...",
+        "呼...",
+        "嗯...",
+        "别吵...",
+        "嘘...",
+        "（翻身）",
+        "（咂嘴）",
+    ]
+
     def __init__(self, config: dict[str, Any], data_manager=None, context=None):
         """
         初始化睡眠困倦模块
@@ -158,10 +169,17 @@ class SleepModule:
         self.data_manager = data_manager
         self.context = context
         self.initial_tiredness = config.get("initial_tiredness", 20)
-        self.sleep_threshold = config.get("sleep_threshold", 80)
+        self.sleep_threshold = config.get("sleep_threshold", 100)
         self.force_sleep_threshold = config.get("force_sleep_threshold", 120)
         self.insomnia_prob = config.get("insomnia_probability", 0.1)
         self.insomnia_prob_high = config.get("insomnia_probability_high", 0.02)
+
+        # 困倦等级阈值配置
+        self.tiredness_thresholds = config.get("tiredness_thresholds", {
+            "mild": 50,
+            "significant": 80,
+            "extreme": 100,
+        })
 
         # 睡眠窗口配置
         self.night_window = config.get(
@@ -275,13 +293,16 @@ class SleepModule:
                         "consecutive_messages": 0,
                         "wake_up_grumpy": False,
                         "last_wake_time": None,
+                        "pre_sleep_messages": [],  # 入睡前的消息记录
                     }
                     # 计算困倦等级
                     self._update_tiredness_level(state)
                     self._session_states[session_id] = state
                     logger.debug(f"[SleepModule] 已加载会话 {session_id} 的状态")
-        except Exception as e:
+        except (OSError, IOError, ValueError) as e:
             logger.error(f"[SleepModule] 加载会话状态时出错: {e}")
+        except Exception as e:
+            logger.error(f"[SleepModule] 加载会话状态时发生未知错误: {e}")
 
     def _save_session_state_to_file(self, session_id: str):
         """保存会话状态到数据管理器"""
@@ -299,8 +320,10 @@ class SleepModule:
                 session_id, "sleep_state_data", sleep_data
             )
             logger.debug(f"[SleepModule] 已保存会话 {session_id} 的状态")
-        except Exception as e:
+        except (OSError, IOError) as e:
             logger.error(f"[SleepModule] 保存会话状态时出错: {e}")
+        except Exception as e:
+            logger.error(f"[SleepModule] 保存会话状态时发生未知错误: {e}")
 
     def _get_session_state(self, session_id: str) -> dict[str, Any]:
         """
@@ -329,6 +352,7 @@ class SleepModule:
                     "consecutive_messages": 0,
                     "wake_up_grumpy": False,
                     "last_wake_time": None,
+                    "pre_sleep_messages": [],  # 入睡前的消息记录
                 }
                 # 计算困倦等级
                 self._update_tiredness_level(state)
@@ -356,6 +380,7 @@ class SleepModule:
                     "consecutive_messages": 0,
                     "wake_up_grumpy": False,
                     "last_wake_time": None,
+                    "pre_sleep_messages": [],  # 入睡前的消息记录
                 }
                 # 计算困倦等级
                 self._update_tiredness_level(state)
@@ -364,6 +389,8 @@ class SleepModule:
                     f"[SleepModule] 从文件加载会话 {session_id}: 困倦={sleep_data.get('tiredness')}"
                 )
                 return True
+        except (ValueError, KeyError) as e:
+            logger.error(f"[SleepModule] 加载会话 {session_id} 时数据解析错误: {e}")
         except Exception as e:
             logger.error(f"[SleepModule] 加载会话 {session_id} 时出错: {e}")
         return False
@@ -443,20 +470,24 @@ class SleepModule:
         """
         更新困倦等级（用于缓存友好的提示词注入）
 
-        等级划分：
-        - None: 清醒 (<50)
-        - mild: 轻度困倦 (50-79)
-        - significant: 显著困倦 (80-99)
-        - extreme: 极度困倦 (>=100)
+        等级划分（可配置）：
+        - None: 清醒 (< mild_threshold)
+        - mild: 轻度困倦 (mild_threshold ~ significant_threshold-1)
+        - significant: 显著困倦 (significant_threshold ~ extreme_threshold-1)
+        - extreme: 极度困倦 (>= extreme_threshold)
         """
         tiredness = state["tiredness"]
         old_level = state.get("tiredness_level")
 
-        if tiredness < 50:
+        mild_threshold = self.tiredness_thresholds.get("mild", 50)
+        significant_threshold = self.tiredness_thresholds.get("significant", 80)
+        extreme_threshold = self.tiredness_thresholds.get("extreme", 100)
+
+        if tiredness < mild_threshold:
             new_level = None
-        elif tiredness < 80:
+        elif tiredness < significant_threshold:
             new_level = "mild"
-        elif tiredness < 100:
+        elif tiredness < extreme_threshold:
             new_level = "significant"
         else:
             new_level = "extreme"
@@ -712,6 +743,8 @@ class SleepModule:
                     logger.debug("[SleepModule] LLM判断可以入睡")
                     return False, ""
 
+        except (RuntimeError, ConnectionError, TimeoutError) as e:
+            logger.error(f"[SleepModule] LLM判断失眠时网络/运行时错误: {e}")
         except Exception as e:
             logger.error(f"[SleepModule] LLM判断失眠时出错: {e}")
 
@@ -750,11 +783,15 @@ class SleepModule:
         """
         state = self._get_session_state(session_id)
 
+        # 保存入睡前的消息记录（用于梦境生成）
+        pre_sleep_messages = state.get("message_queue", []).copy()
+
         state["sleep_state"] = (
             SleepState.NAPPING if sleep_type == "nap" else SleepState.SLEEPING
         )
         state["sleep_start_time"] = dt
-        state["message_queue"] = []
+        state["message_queue"] = []  # 清空消息队列，用于存储睡眠期间的消息
+        state["pre_sleep_messages"] = pre_sleep_messages  # 保存入睡前的消息
         state["dreams"] = []
         state["consecutive_messages"] = 0
         state["wake_up_grumpy"] = False
@@ -1248,7 +1285,7 @@ class SleepModule:
             return None
 
         try:
-            # 获取今天发生的事情（从对话历史中收集）
+            # 获取今天发生的事情（从入睡前的消息记录中提取）
             state = self._get_session_state(session_id)
             today_events = self._build_today_events_summary(state)
 
@@ -1286,7 +1323,7 @@ class SleepModule:
                 dream_content = dream_content.replace("[噩梦]", "").replace("噩梦：", "").replace("噩梦:", "").strip()
 
                 if dream_content:
-                    logger.info(f"[SleepModule] 生成梦境: {dream_content[:30]}...")
+                    logger.debug(f"[SleepModule] 生成梦境: {dream_content[:30]}...")
                     return {
                         "content": dream_content,
                         "is_nightmare": is_dream_nightmare,
@@ -1294,6 +1331,8 @@ class SleepModule:
             else:
                 logger.warning("[SleepModule] LLM未返回梦境")
 
+        except (RuntimeError, ConnectionError, TimeoutError) as e:
+            logger.error(f"[SleepModule] 生成梦境时网络/运行时错误: {e}")
         except Exception as e:
             logger.error(f"[SleepModule] 生成梦境时出错: {e}")
 
@@ -1303,7 +1342,8 @@ class SleepModule:
         """
         构建今天发生的事情摘要
 
-        从消息队列中提取今天的对话内容，构建事件摘要
+        从入睡前的消息记录中提取对话内容，构建事件摘要
+        （不再使用睡眠期间的消息队列，避免时间错乱）
 
         Args:
             state: 会话状态
@@ -1311,7 +1351,8 @@ class SleepModule:
         Returns:
             今天发生的事情摘要
         """
-        messages = state.get("message_queue", [])
+        # 使用入睡前的消息记录，而非睡眠期间的消息队列
+        messages = state.get("pre_sleep_messages", [])
         if not messages:
             return "今天没有特别的对话"
 
@@ -1385,6 +1426,8 @@ class SleepModule:
                 logger.debug(f"[SleepModule] 消息总结: {summary}")
                 return summary
 
+        except (RuntimeError, ConnectionError, TimeoutError) as e:
+            logger.error(f"[SleepModule] 总结消息时网络/运行时错误: {e}")
         except Exception as e:
             logger.error(f"[SleepModule] 总结消息时出错: {e}")
 
@@ -1469,3 +1512,12 @@ class SleepModule:
             "messages_queued": len(state["message_queue"]),
             "dreams": len(state["dreams"]),
         }
+
+    def get_random_sleep_reply(self) -> str:
+        """
+        获取随机的睡眠回复
+
+        Returns:
+            随机睡眠回复字符串
+        """
+        return random.choice(self.SLEEP_REPLIES)

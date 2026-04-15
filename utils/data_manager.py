@@ -7,10 +7,12 @@
 
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from astrbot.api import logger
+
+from .rate_limiter import Debouncer
 
 
 class DataManager:
@@ -21,6 +23,7 @@ class DataManager:
     """
 
     DATA_FILE = "time_weather_sleep_data.json"
+    SAVE_DELAY = 5.0  # 节流延迟时间（秒）
 
     def __init__(self, data_dir: str):
         """
@@ -35,14 +38,20 @@ class DataManager:
         self._ensure_data_dir()
         self._load_data()
 
+        # 初始化节流器，用于延迟保存
+        self._save_debouncer = Debouncer(delay=self.SAVE_DELAY)
+        self._pending_save = False
+
     def _ensure_data_dir(self):
         """确保数据目录存在"""
         try:
             if not os.path.exists(self.data_dir):
                 os.makedirs(self.data_dir, exist_ok=True)
                 logger.info(f"创建数据目录: {self.data_dir}")
-        except Exception as e:
+        except OSError as e:
             logger.error(f"创建数据目录时出错: {e}")
+        except Exception as e:
+            logger.error(f"创建数据目录时发生未知错误: {e}")
 
     def _load_data(self):
         """从文件加载数据"""
@@ -57,23 +66,29 @@ class DataManager:
                     "metadata": {"created_at": datetime.now().isoformat()},
                 }
                 logger.info("数据文件不存在，创建新数据")
-                self._save_data()
+                self._save_data_sync()
         except json.JSONDecodeError as e:
             logger.error(f"解析数据文件时出错: {e}，将创建新数据")
             self._data = {
                 "sessions": {},
                 "metadata": {"created_at": datetime.now().isoformat()},
             }
-            self._save_data()
-        except Exception as e:
+            self._save_data_sync()
+        except OSError as e:
             logger.error(f"加载数据时出错: {e}")
             self._data = {
                 "sessions": {},
                 "metadata": {"created_at": datetime.now().isoformat()},
             }
+        except Exception as e:
+            logger.error(f"加载数据时发生未知错误: {e}")
+            self._data = {
+                "sessions": {},
+                "metadata": {"created_at": datetime.now().isoformat()},
+            }
 
-    def _save_data(self):
-        """保存数据到文件"""
+    def _save_data_sync(self):
+        """同步保存数据到文件（内部使用）"""
         try:
             # 更新最后修改时间
             if "metadata" not in self._data:
@@ -82,8 +97,29 @@ class DataManager:
 
             with open(self.data_file, "w", encoding="utf-8") as f:
                 json.dump(self._data, f, ensure_ascii=False, indent=2)
-        except Exception as e:
+            self._pending_save = False
+            logger.debug(f"数据已保存到 {self.data_file}")
+        except OSError as e:
             logger.error(f"保存数据时出错: {e}")
+        except Exception as e:
+            logger.error(f"保存数据时发生未知错误: {e}")
+
+    async def _save_data_async(self):
+        """异步保存数据到文件"""
+        self._save_data_sync()
+
+    async def save_data(self, immediate: bool = False):
+        """
+        保存数据到文件
+
+        Args:
+            immediate: 是否立即保存，否则使用节流机制延迟保存
+        """
+        if immediate:
+            self._save_data_sync()
+        else:
+            self._pending_save = True
+            await self._save_debouncer.call(self._save_data_async)
 
     def get_session_data(self, session_id: str) -> dict[str, Any]:
         """
@@ -108,7 +144,9 @@ class DataManager:
         if "sessions" not in self._data:
             self._data["sessions"] = {}
         self._data["sessions"][session_id] = data
-        self._save_data()
+        # 使用节流保存
+        import asyncio
+        asyncio.create_task(self.save_data(immediate=False))
 
     def update_session_data(self, session_id: str, key: str, value: Any):
         """
@@ -124,9 +162,17 @@ class DataManager:
         if session_id not in self._data["sessions"]:
             self._data["sessions"][session_id] = {}
         self._data["sessions"][session_id][key] = value
-        self._save_data()
+        # 使用节流保存
+        import asyncio
+        asyncio.create_task(self.save_data(immediate=False))
 
-    def get_all_session_ids(self) -> list:
+    async def flush(self):
+        """立即刷新所有待保存的数据"""
+        await self._save_debouncer.flush()
+        if self._pending_save:
+            self._save_data_sync()
+
+    def get_all_session_ids(self) -> list[str]:
         """
         获取所有会话ID
 
@@ -144,7 +190,9 @@ class DataManager:
         """
         if "sessions" in self._data and session_id in self._data["sessions"]:
             del self._data["sessions"][session_id]
-            self._save_data()
+            # 使用节流保存
+            import asyncio
+            asyncio.create_task(self.save_data(immediate=False))
 
     def clear_all_data(self):
         """清除所有数据"""
@@ -152,7 +200,7 @@ class DataManager:
             "sessions": {},
             "metadata": {"created_at": datetime.now().isoformat()},
         }
-        self._save_data()
+        self._save_data_sync()
 
     def get_plugin_data(self, key: str, default: Any = None) -> Any:
         """
@@ -176,7 +224,9 @@ class DataManager:
             value: 数据值
         """
         self._data[key] = value
-        self._save_data()
+        # 使用节流保存
+        import asyncio
+        asyncio.create_task(self.save_data(immediate=False))
 
     def get_data_file_path(self) -> str:
         """

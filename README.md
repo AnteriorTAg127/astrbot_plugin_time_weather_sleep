@@ -12,20 +12,28 @@
 
 ### 2. 虚拟天气系统
 - 9 种天气类型：晴、多云、阴、小雨、中雨、暴雨、雪、雷阵雨、雾
-- 天气动态变化机制（概率触发）
+- 天气动态变化机制（基于时长触发）
+- 季节系统支持（北半球/南半球）
 - 天气-情绪映射（活力、温柔度、外向度等）
-- 支持 LLM 生成风格指令
+- 支持 LLM 生成风格指令（带限流保护）
 - 天气对困倦指数的影响
 
 ### 3. 睡眠困倦系统
 - 困倦指数管理（0-150）
+- 困倦等级划分（轻度/显著/极度，可配置阈值）
 - 睡眠状态机（清醒、尝试入睡、失眠、睡眠中、午睡中、醒来）
 - 睡眠阶段模拟（N1、N2、N3、REM）
-- 自然醒/被吵醒机制
-- 睡眠期间消息队列
-- 梦境系统（REM 阶段）
+- 自然醒/被吵醒/噩梦惊醒机制
+- 睡眠期间消息队列（带防刷屏保护）
+- 梦境系统（基于入睡前对话生成）
+- 起床气效果
 
-### 4. 高度可配置
+### 4. 性能优化
+- LLM 调用限流机制（防止并发过载）
+- 数据存储节流机制（延迟保存，减少 IO）
+- 异步锁机制（避免睡眠回复刷屏）
+
+### 5. 高度可配置
 - 独立启用/禁用各模块
 - 人格过滤（白名单/黑名单）
 - 会话过滤（白名单/黑名单）
@@ -86,8 +94,9 @@ git clone https://github.com/AnteriorTAg127/astrbot_plugin_time_weather_sleep.gi
 
 ### 天气模块配置
 - `initial_weather` - 初始天气（默认"晴"）
-- `weather_chain_config` - 天气链配置（主链+特殊天气）
-- `weather_rules_config` - 天气变化规则
+- `weather_chain_config` - 天气链配置（主链+特殊天气+季节限制）
+- `weather_change_duration_config` - 天气变化时长配置
+- `season_config` - 季节系统配置（半球、月份划分等）
 - `emotion_mapping_config` - 天气-情绪映射表
 - `weather_coefficients_config` - 天气对困倦的影响系数
 - `weather_enable_llm_style` - 启用 LLM 生成风格指令
@@ -95,7 +104,16 @@ git clone https://github.com/AnteriorTAg127/astrbot_plugin_time_weather_sleep.gi
 
 ### 睡眠模块配置
 - `initial_tiredness` - 初始困倦指数（默认 20）
-- `sleep_threshold` - 入睡阈值（默认 80）
+- `sleep_threshold` - 入睡阈值（默认 100）
+- `force_sleep_threshold` - 强制睡眠阈值（默认 120）
+- `tiredness_thresholds_config` - 困倦等级阈值配置
+  - `mild` - 轻度困倦阈值（默认 50）
+  - `significant` - 显著困倦阈值（默认 80）
+  - `extreme` - 极度困倦阈值（默认 100）
+- `sleep_config` - 睡眠窗口、失眠概率、睡眠时长等配置
+- `tiredness_factors_config` - 困倦因子配置（时间段、回复增量等）
+- `dream_config` - 梦境生成配置
+- `grumpy_config` - 起床气配置
 
 ## 工作原理
 
@@ -108,6 +126,11 @@ git clone https://github.com/AnteriorTAg127/astrbot_plugin_time_weather_sleep.gi
 - 会话状态存储在 AstrBot data 目录下
 - 支持重启后恢复状态
 - 每个会话独立存储
+- 使用节流机制延迟保存（默认 5 秒）
+
+### 限流机制
+- 天气 LLM 风格生成：每分钟最多 5 次调用
+- 睡眠回复锁：2 秒内只回复一次，避免刷屏
 
 ## 项目结构
 
@@ -120,11 +143,32 @@ astrbot_plugin_time_weather_sleep/
 │   └── sleep_module.py       # 睡眠困倦模块
 ├── utils/                     # 工具类
 │   ├── config_manager.py     # 配置管理
-│   └── data_manager.py       # 数据持久化
+│   ├── data_manager.py       # 数据持久化
+│   └── rate_limiter.py       # 限流器和节流机制
 ├── _conf_schema.json         # 配置 Schema
 ├── metadata.yaml             # 插件元数据
-└── README.md                 # 项目说明
+├── README.md                 # 项目说明
+└── IMPROVEMENTS.md           # 改进记录
 ```
+
+## 更新日志
+
+### v1.0.1
+- ✨ 新增 LLM 调用限流机制，防止并发过载
+- ✨ 新增数据存储节流机制，减少 IO 操作
+- ✨ 新增睡眠回复锁机制，避免刷屏
+- ✨ 新增睡眠回复多样化（7 种随机回复）
+- ✨ 新增困倦等级阈值配置
+- 🐛 修复梦境生成逻辑，只使用入睡前对话历史
+- ♻️ 优化异常处理，细化异常类型
+- ♻️ 优化日志级别，减少生产环境噪音
+- 📝 完善类型注解
+
+### v1.0.0
+- 🎉 初始版本发布
+- 时间感知模块
+- 虚拟天气系统
+- 睡眠困倦系统
 
 ## 依赖
 
