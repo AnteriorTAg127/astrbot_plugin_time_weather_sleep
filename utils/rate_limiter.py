@@ -6,8 +6,9 @@
 
 import asyncio
 from collections import deque
+from collections.abc import Coroutine
 from datetime import datetime, timedelta
-from typing import Any, Callable, Coroutine, TypeVar
+from typing import Any, Callable, TypeVar
 
 from astrbot.api import logger
 
@@ -51,7 +52,9 @@ class RateLimiter:
 
             # 检查是否超过限制
             if len(self._call_times) >= self.max_calls:
-                logger.debug(f"[RateLimiter] 限流触发: {len(self._call_times)}/{self.max_calls}")
+                logger.debug(
+                    f"[RateLimiter] 限流触发: {len(self._call_times)}/{self.max_calls}"
+                )
                 return False
 
             # 记录本次调用
@@ -167,16 +170,14 @@ class LLMCallQueue:
         self.max_concurrent = max_concurrent
         self.max_queue_size = max_queue_size
         self._semaphore = asyncio.Semaphore(max_concurrent)
-        self._queue: deque[tuple[Callable[..., Coroutine[Any, Any, T]], tuple, dict]] = deque()
+        self._queue: deque[
+            tuple[Callable[..., Coroutine[Any, Any, T]], tuple, dict]
+        ] = deque()
         self._results: dict[str, Any] = {}
         self._lock = asyncio.Lock()
 
     async def enqueue(
-        self,
-        call_id: str,
-        func: Callable[..., Coroutine[Any, Any, T]],
-        *args,
-        **kwargs
+        self, call_id: str, func: Callable[..., Coroutine[Any, Any, T]], *args, **kwargs
     ) -> T | None:
         """
         将LLM调用加入队列

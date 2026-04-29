@@ -18,13 +18,31 @@ class TimeModule:
 
     # 用户询问时间的关键词列表
     TIME_QUERY_KEYWORDS = [
-        "现在几点了", "几点了", "当前时间", "现在时间",
-        "现在是什么时间", "什么时候了", "几点钟", "现在几点",
-        "当前几点", "what time is it", "current time",
-        "现在几点钟", "现在什么时候", "告诉我时间",
-        "现在日期", "今天几号", "今天日期", "今天星期几",
-        "现在几点几分", "几点了现在", "请问几点", "问下时间",
-        "报时", "看下时间", "查下时间",
+        "现在几点了",
+        "几点了",
+        "当前时间",
+        "现在时间",
+        "现在是什么时间",
+        "什么时候了",
+        "几点钟",
+        "现在几点",
+        "当前几点",
+        "what time is it",
+        "current time",
+        "现在几点钟",
+        "现在什么时候",
+        "告诉我时间",
+        "现在日期",
+        "今天几号",
+        "今天日期",
+        "今天星期几",
+        "现在几点几分",
+        "几点了现在",
+        "请问几点",
+        "问下时间",
+        "报时",
+        "看下时间",
+        "查下时间",
     ]
 
     def __init__(self, config: dict[str, Any]):
@@ -38,7 +56,9 @@ class TimeModule:
         self.time_rounding = config.get("time_rounding_minutes", 30)
         self.enable_date = config.get("enable_date_in_prompt", True)
         self.enable_time = config.get("enable_time_in_prompt", True)
-        self.enable_time_query_detection = config.get("enable_time_query_detection", True)
+        self.enable_time_query_detection = config.get(
+            "enable_time_query_detection", True
+        )
         self.time_periods = config.get("time_periods", self._get_default_time_periods())
         self.templates = config.get("time_templates", self._get_default_templates())
 

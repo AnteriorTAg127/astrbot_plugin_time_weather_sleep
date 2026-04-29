@@ -6,7 +6,6 @@
 
 import asyncio
 from datetime import datetime
-from typing import Any
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
@@ -26,7 +25,7 @@ from .utils.rate_limiter import RateLimiter
     "astrbot_plugin_time_weather_sleep",
     "AnteriorTAg127",
     "时间天气睡眠感知插件 - 提供拟人化的时间感知、虚拟天气系统和睡眠困倦机制",
-    "v1.0.1",
+    "v1.1.0",
 )
 class TimeWeatherSleepPlugin(Star):
     """时间天气睡眠感知插件主类"""
@@ -93,7 +92,9 @@ class TimeWeatherSleepPlugin(Star):
                 sleep_config["tiredness_factors"] = (
                     self.config_manager.get_tiredness_factors()
                 )
-                self.sleep_module = SleepModule(sleep_config, self.data_manager, self.context)
+                self.sleep_module = SleepModule(
+                    sleep_config, self.data_manager, self.context
+                )
                 logger.debug("睡眠困倦模块已初始化")
 
             self._initialized = True
@@ -225,10 +226,14 @@ class TimeWeatherSleepPlugin(Star):
                             if ctx.get("role") == "user":
                                 content = ctx.get("content", "")
                                 if isinstance(content, str):
-                                    req.contexts[i]["content"] = f"{time_injection}\n{content}"
+                                    req.contexts[i]["content"] = (
+                                        f"{time_injection}\n{content}"
+                                    )
                                 break
                     if self.config_manager.debug_mode:
-                        logger.debug(f"检测到时间询问，已注入时间: {time_injection[:80]}...")
+                        logger.debug(
+                            f"检测到时间询问，已注入时间: {time_injection[:80]}..."
+                        )
 
             # 季节提示词
             if self.weather_module:
@@ -240,34 +245,31 @@ class TimeWeatherSleepPlugin(Star):
             if self.weather_module:
                 # 限流检查
                 if await self._weather_llm_limiter.acquire():
-                    weather_prompt = await self.weather_module.generate_weather_prompt_with_style(session_id)
+                    weather_prompt = (
+                        await self.weather_module.generate_weather_prompt_with_style(
+                            session_id
+                        )
+                    )
                     if weather_prompt:
                         dynamic_prompts.append(weather_prompt)
                 else:
                     # 限流时使用默认风格
-                    weather_prompt = self.weather_module.generate_weather_prompt(session_id)
+                    weather_prompt = self.weather_module.generate_weather_prompt(
+                        session_id
+                    )
                     if weather_prompt:
                         dynamic_prompts.append(weather_prompt)
 
             # 困倦状态提示词（只在跨越阈值时注入，避免破坏缓存）
             if self.sleep_module:
                 tiredness_level = self.sleep_module.get_tiredness_level(session_id)
-                mild_threshold = self.sleep_module.tiredness_thresholds.get("mild", 50)
-                significant_threshold = self.sleep_module.tiredness_thresholds.get("significant", 80)
-                extreme_threshold = self.sleep_module.tiredness_thresholds.get("extreme", 100)
 
                 if tiredness_level == "mild":
-                    dynamic_prompts.append(
-                        "你感到有些困倦，说话可以稍微慢一点。"
-                    )
+                    dynamic_prompts.append("你感到有些困倦，说话可以稍微慢一点。")
                 elif tiredness_level == "significant":
-                    dynamic_prompts.append(
-                        "你感到很困，回复慵懒、偶尔打哈欠。"
-                    )
+                    dynamic_prompts.append("你感到很困，回复慵懒、偶尔打哈欠。")
                 elif tiredness_level == "extreme":
-                    dynamic_prompts.append(
-                        "你极度困倦，回复极短或语无伦次。"
-                    )
+                    dynamic_prompts.append("你极度困倦，回复极短或语无伦次。")
 
             # 起床气效果提示词
             if self.sleep_module:
@@ -320,9 +322,15 @@ class TimeWeatherSleepPlugin(Star):
                 old_weather = self.weather_module.get_current_weather(session_id)
                 new_weather, changed = self.weather_module.update_weather(session_id)
                 if changed:
-                    logger.debug(f"[WeatherModule] 会话 {session_id} 天气变化: {old_weather} -> {new_weather}")
+                    logger.debug(
+                        f"[WeatherModule] 会话 {session_id} "
+                        f"天气变化: {old_weather} -> {new_weather}"
+                    )
                     if self.config_manager.debug_mode:
-                        logger.debug(f"会话 {session_id} 天气变为: {new_weather}，将触发LLM风格指令生成")
+                        logger.debug(
+                            f"会话 {session_id} "
+                            f"天气变为: {new_weather}，将触发LLM风格指令生成"
+                        )
 
             # 获取情绪参数用于困倦计算
             vitality = 60
@@ -366,7 +374,9 @@ class TimeWeatherSleepPlugin(Star):
                     # 传入额外参数用于睡眠质量计算和失眠判断
                     sleep_state, msg = await self.sleep_module.try_sleep(
                         session_id,
-                        weather=self.weather_module.get_current_weather(session_id) if self.weather_module else "晴",
+                        weather=self.weather_module.get_current_weather(session_id)
+                        if self.weather_module
+                        else "晴",
                         vitality=vitality,
                         melancholy=melancholy,
                         anxiety=anxiety,
@@ -428,13 +438,19 @@ class TimeWeatherSleepPlugin(Star):
             is_consecutive = False
             if last_info:
                 last_sender, last_time = last_info
-                if last_sender == sender and (current_time - last_time).total_seconds() < 30:
+                if (
+                    last_sender == sender
+                    and (current_time - last_time).total_seconds() < 30
+                ):
                     is_consecutive = True
             self._sleep_last_message_info[session_id] = (sender, current_time)
 
             # 检查是否应该醒来
             should_wake, reason = self.sleep_module.check_wake_up(
-                session_id, message_content, is_consecutive=is_consecutive, weather=current_weather
+                session_id,
+                message_content,
+                is_consecutive=is_consecutive,
+                weather=current_weather,
             )
 
             if should_wake:
@@ -479,7 +495,10 @@ class TimeWeatherSleepPlugin(Star):
                     else:
                         # 正常梦境，模糊记得
                         reply_parts.append(f"我依稀记得梦到{dream_content}")
-                elif wake_info.get("has_dream") is False and wake_info["sleep_duration"] >= 1.5:
+                elif (
+                    wake_info.get("has_dream") is False
+                    and wake_info["sleep_duration"] >= 1.5
+                ):
                     # 睡够了时间但没有梦（或记不清了）
                     reply_parts.append("睡得好沉，什么都不记得了...")
 
@@ -696,7 +715,8 @@ class TimeWeatherSleepPlugin(Star):
                 self.sleep_module.set_tiredness(session_id, tiredness)
                 new_tiredness = self.sleep_module.get_tiredness(session_id)
                 logger.debug(
-                    f"[SetCommand] 设置困倦指数: {old_tiredness} -> {new_tiredness} (目标: {tiredness})"
+                    f"[SetCommand] 设置困倦指数: "
+                    f"{old_tiredness} -> {new_tiredness} (目标: {tiredness})"
                 )
                 yield event.plain_result(
                     f"已将困倦指数设置为 {tiredness} (原值: {old_tiredness})"
@@ -766,7 +786,7 @@ class TimeWeatherSleepPlugin(Star):
 
             yield event.plain_result("已重置当前会话的所有感知状态。")
 
-        except (OSError, IOError) as e:
+        except OSError as e:
             logger.error(f"重置状态时IO错误: {e}")
             yield event.plain_result(f"重置状态时出错: {e}")
         except Exception as e:

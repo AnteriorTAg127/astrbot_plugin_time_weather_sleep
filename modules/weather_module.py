@@ -18,20 +18,90 @@ class WeatherModule:
     SPECIAL_WEATHERS = ["雪", "雷阵雨", "雾"]
 
     DEFAULT_EMOTION_MAP = {
-        "晴": {"vitality": 85, "tenderness": 20, "extraversion": 30, "introspection": 0, "emotion": "愉悦", "default_style_template": "你感到充满活力，说话轻快、主动、多用感叹句。"},
-        "多云": {"vitality": 60, "tenderness": 0, "extraversion": 0, "introspection": 0, "emotion": "平静", "default_style_template": "你感到平静，说话平和、以陈述句为主。"},
-        "阴": {"vitality": 40, "tenderness": -10, "extraversion": -20, "introspection": 20, "emotion": "惆怅", "default_style_template": "你感到有些惆怅，语速放慢、避免大笑。"},
-        "小雨": {"vitality": 30, "tenderness": 30, "extraversion": -40, "introspection": 40, "emotion": "伤感", "default_style_template": "你有些伤感，多用省略号、回忆性词汇。"},
-        "中雨": {"vitality": 20, "tenderness": 10, "extraversion": -50, "introspection": 50, "emotion": "忧郁", "default_style_template": "你感到忧郁，句子变短、频繁停顿。"},
-        "暴雨": {"vitality": 15, "tenderness": -30, "extraversion": -60, "introspection": 60, "emotion": "焦躁", "default_style_template": "你感到焦躁，句子破碎、语气急促。"},
-        "雪": {"vitality": 50, "tenderness": 40, "extraversion": -30, "introspection": 30, "emotion": "宁静", "default_style_template": "你感到宁静，使用长句、安静的表达。"},
-        "雷阵雨": {"vitality": 25, "tenderness": -20, "extraversion": -40, "introspection": 20, "emotion": "紧张", "default_style_template": "你感到紧张，说话急促、保持警觉。"},
-        "雾": {"vitality": 35, "tenderness": 10, "extraversion": -30, "introspection": 20, "emotion": "朦胧", "default_style_template": "你感到朦胧，说话带有梦幻感。"},
+        "晴": {
+            "vitality": 85,
+            "tenderness": 20,
+            "extraversion": 30,
+            "introspection": 0,
+            "emotion": "愉悦",
+            "default_style_template": "你感到充满活力，说话轻快、主动、多用感叹句。",
+        },
+        "多云": {
+            "vitality": 60,
+            "tenderness": 0,
+            "extraversion": 0,
+            "introspection": 0,
+            "emotion": "平静",
+            "default_style_template": "你感到平静，说话平和、以陈述句为主。",
+        },
+        "阴": {
+            "vitality": 40,
+            "tenderness": -10,
+            "extraversion": -20,
+            "introspection": 20,
+            "emotion": "惆怅",
+            "default_style_template": "你感到有些惆怅，语速放慢、避免大笑。",
+        },
+        "小雨": {
+            "vitality": 30,
+            "tenderness": 30,
+            "extraversion": -40,
+            "introspection": 40,
+            "emotion": "伤感",
+            "default_style_template": "你有些伤感，多用省略号、回忆性词汇。",
+        },
+        "中雨": {
+            "vitality": 20,
+            "tenderness": 10,
+            "extraversion": -50,
+            "introspection": 50,
+            "emotion": "忧郁",
+            "default_style_template": "你感到忧郁，句子变短、频繁停顿。",
+        },
+        "暴雨": {
+            "vitality": 15,
+            "tenderness": -30,
+            "extraversion": -60,
+            "introspection": 60,
+            "emotion": "焦躁",
+            "default_style_template": "你感到焦躁，句子破碎、语气急促。",
+        },
+        "雪": {
+            "vitality": 50,
+            "tenderness": 40,
+            "extraversion": -30,
+            "introspection": 30,
+            "emotion": "宁静",
+            "default_style_template": "你感到宁静，使用长句、安静的表达。",
+        },
+        "雷阵雨": {
+            "vitality": 25,
+            "tenderness": -20,
+            "extraversion": -40,
+            "introspection": 20,
+            "emotion": "紧张",
+            "default_style_template": "你感到紧张，说话急促、保持警觉。",
+        },
+        "雾": {
+            "vitality": 35,
+            "tenderness": 10,
+            "extraversion": -30,
+            "introspection": 20,
+            "emotion": "朦胧",
+            "default_style_template": "你感到朦胧，说话带有梦幻感。",
+        },
     }
 
     DEFAULT_WEATHER_COEFFICIENTS = {
-        "晴": 0.8, "多云": 0.9, "阴": 1.0, "小雨": 1.1,
-        "中雨": 1.2, "暴雨": 1.3, "雪": 0.9, "雷阵雨": 1.2, "雾": 1.0,
+        "晴": 0.8,
+        "多云": 0.9,
+        "阴": 1.0,
+        "小雨": 1.1,
+        "中雨": 1.2,
+        "暴雨": 1.3,
+        "雪": 0.9,
+        "雷阵雨": 1.2,
+        "雾": 1.0,
     }
 
     def __init__(self, config: dict[str, Any], data_manager=None):
@@ -47,73 +117,105 @@ class WeatherModule:
 
         # 天气链配置
         weather_chain_config = config.get("weather_chain_config", {})
-        self.weather_chain = weather_chain_config.get("main_chain", self.DEFAULT_WEATHER_CHAIN)
-        self.special_weathers = weather_chain_config.get("special_weathers", self.SPECIAL_WEATHERS)
-        self.special_weather_seasons = weather_chain_config.get("special_weather_seasons", {
-            "雪": ["winter"],
-            "雷阵雨": ["spring", "summer"],
-            "雾": ["autumn", "winter"]
-        })
-        self.special_weather_trigger_probability = weather_chain_config.get("special_weather_trigger_probability", 0.1)
+        self.weather_chain = weather_chain_config.get(
+            "main_chain", self.DEFAULT_WEATHER_CHAIN
+        )
+        self.special_weathers = weather_chain_config.get(
+            "special_weathers", self.SPECIAL_WEATHERS
+        )
+        self.special_weather_seasons = weather_chain_config.get(
+            "special_weather_seasons",
+            {
+                "雪": ["winter"],
+                "雷阵雨": ["spring", "summer"],
+                "雾": ["autumn", "winter"],
+            },
+        )
+        self.special_weather_trigger_probability = weather_chain_config.get(
+            "special_weather_trigger_probability", 0.1
+        )
         self.initial_weather = config.get("initial_weather", "晴")
 
         # 季节系统配置
         season_config = config.get("season_config", {})
         self.season_enable = season_config.get("enable", True)
         self.season_hemisphere = season_config.get("hemisphere", "northern")
-        self.seasons = season_config.get("seasons", {
-            "spring": [3, 4, 5],
-            "summer": [6, 7, 8],
-            "autumn": [9, 10, 11],
-            "winter": [12, 1, 2]
-        })
-        self.season_change_coefficients = season_config.get("season_change_coefficients", {
-            "spring": 1.2,
-            "summer": 0.8,
-            "autumn": 1.0,
-            "winter": 0.6
-        })
-        self.season_templates = season_config.get("season_templates", {
-            "spring": "春天，万物复苏，你感到充满活力。",
-            "summer": "夏天，阳光明媚，你感到热情奔放。",
-            "autumn": "秋天，落叶飘零，你感到些许惆怅。",
-            "winter": "冬天，寒风凛冽，你感到沉静内敛。"
-        })
+        self.seasons = season_config.get(
+            "seasons",
+            {
+                "spring": [3, 4, 5],
+                "summer": [6, 7, 8],
+                "autumn": [9, 10, 11],
+                "winter": [12, 1, 2],
+            },
+        )
+        self.season_change_coefficients = season_config.get(
+            "season_change_coefficients",
+            {"spring": 1.2, "summer": 0.8, "autumn": 1.0, "winter": 0.6},
+        )
+        self.season_templates = season_config.get(
+            "season_templates",
+            {
+                "spring": "春天，万物复苏，你感到充满活力。",
+                "summer": "夏天，阳光明媚，你感到热情奔放。",
+                "autumn": "秋天，落叶飘零，你感到些许惆怅。",
+                "winter": "冬天，寒风凛冽，你感到沉静内敛。",
+            },
+        )
 
         # 天气变化时长配置（新机制）
         duration_config = config.get("weather_change_duration_config", {})
         self.min_duration_hours = duration_config.get("min_duration_hours", 2)
         self.max_duration_hours = duration_config.get("max_duration_hours", 8)
-        self.special_weather_duration_multiplier = duration_config.get("special_weather_duration_multiplier", 0.5)
-        self.heavy_rain_cooldown_hours = duration_config.get("heavy_rain_cooldown_hours", 2)
-        self.heavy_rain_restricted_targets = duration_config.get("heavy_rain_restricted_targets", ["阴", "小雨"])
+        self.special_weather_duration_multiplier = duration_config.get(
+            "special_weather_duration_multiplier", 0.5
+        )
+        self.heavy_rain_cooldown_hours = duration_config.get(
+            "heavy_rain_cooldown_hours", 2
+        )
+        self.heavy_rain_restricted_targets = duration_config.get(
+            "heavy_rain_restricted_targets", ["阴", "小雨"]
+        )
 
         # 情绪映射和系数
         self.enable_emotion = config.get("enable_emotion_mapping", True)
         self.enable_style = config.get("enable_style_instruction", True)
         self.emotion_map = config.get("emotion_mapping", self.DEFAULT_EMOTION_MAP)
-        self.weather_coefficients = config.get("weather_coefficients", self.DEFAULT_WEATHER_COEFFICIENTS)
+        self.weather_coefficients = config.get(
+            "weather_coefficients", self.DEFAULT_WEATHER_COEFFICIENTS
+        )
 
         # LLM风格生成配置
         self.enable_llm_style = config.get("enable_llm_style", True)
         self.llm_style_cache_ttl = config.get("llm_style_cache_ttl_hours", 24)
         self.llm_style_system_prompt = config.get("llm_style_system_prompt", "")
-        self.llm_style_user_prompt_template = config.get("llm_style_user_prompt_template", "")
+        self.llm_style_user_prompt_template = config.get(
+            "llm_style_user_prompt_template", ""
+        )
         self.style_rules = config.get("style_instruction_rules", {})
 
         # 系统提示词模板
-        self.system_prompt_templates = config.get("system_prompt_templates", {
-            "weather_template": "当前天气：{weather}。",
-            "emotion_template": "你感到{emotion}。",
-            "full_template": "{weather_desc}{emotion_desc}{style_desc}",
-            "separator": "\n"
-        })
+        self.system_prompt_templates = config.get(
+            "system_prompt_templates",
+            {
+                "weather_template": "当前天气：{weather}。",
+                "emotion_template": "你感到{emotion}。",
+                "full_template": "{weather_desc}{emotion_desc}{style_desc}",
+                "separator": "\n",
+            },
+        )
 
         # 季节提示词模板
         season_prompt_config = config.get("season_prompt_templates", {})
-        self.season_prompt_template = season_prompt_config.get("season_template", "当前是{season}，{season_desc}")
-        self.season_enable_in_main = season_prompt_config.get("enable_in_main_prompt", True)
-        self.season_enable_in_weather = season_prompt_config.get("enable_in_weather_prompt", True)
+        self.season_prompt_template = season_prompt_config.get(
+            "season_template", "当前是{season}，{season_desc}"
+        )
+        self.season_enable_in_main = season_prompt_config.get(
+            "enable_in_main_prompt", True
+        )
+        self.season_enable_in_weather = season_prompt_config.get(
+            "enable_in_weather_prompt", True
+        )
         self.season_prompt_separator = season_prompt_config.get("separator", "\n")
 
         self._session_states: dict[str, dict[str, Any]] = {}
@@ -150,7 +252,9 @@ class WeatherModule:
                     change_time_str = weather_data.get("planned_change_time")
                     if change_time_str:
                         try:
-                            planned_change_time = datetime.fromisoformat(change_time_str)
+                            planned_change_time = datetime.fromisoformat(
+                                change_time_str
+                            )
                         except Exception:
                             pass
 
@@ -158,20 +262,31 @@ class WeatherModule:
                     heavy_rain_str = weather_data.get("last_heavy_rain_time")
                     if heavy_rain_str:
                         try:
-                            last_heavy_rain_time = datetime.fromisoformat(heavy_rain_str)
+                            last_heavy_rain_time = datetime.fromisoformat(
+                                heavy_rain_str
+                            )
                         except Exception:
                             pass
 
                     # 检查计划变化时间是否已过期，如果过期则重新计算
                     now = datetime.now()
                     if planned_change_time is not None and planned_change_time < now:
-                        current_weather = weather_data.get("current_weather", self.initial_weather)
-                        planned_change_time = self._calculate_next_change_time(current_weather, now)
+                        current_weather = weather_data.get(
+                            "current_weather", self.initial_weather
+                        )
+                        planned_change_time = self._calculate_next_change_time(
+                            current_weather, now
+                        )
                         weather_start_time = now
-                        logger.debug(f"[WeatherModule] 会话 {session_id} 的计划变化时间已过期，已重新计算")
+                        logger.debug(
+                            f"[WeatherModule] 会话 {session_id} "
+                            "的计划变化时间已过期，已重新计算"
+                        )
 
                     self._session_states[session_id] = {
-                        "current_weather": weather_data.get("current_weather", self.initial_weather),
+                        "current_weather": weather_data.get(
+                            "current_weather", self.initial_weather
+                        ),
                         "weather_start_time": weather_start_time,
                         "planned_change_time": planned_change_time,
                         "last_heavy_rain_time": last_heavy_rain_time,
@@ -233,18 +348,30 @@ class WeatherModule:
                 # 检查计划变化时间是否已过期，如果过期则重新计算
                 now = datetime.now()
                 if planned_change_time is not None and planned_change_time < now:
-                    current_weather = weather_data.get("current_weather", self.initial_weather)
-                    planned_change_time = self._calculate_next_change_time(current_weather, now)
+                    current_weather = weather_data.get(
+                        "current_weather", self.initial_weather
+                    )
+                    planned_change_time = self._calculate_next_change_time(
+                        current_weather, now
+                    )
                     weather_start_time = now
-                    logger.debug(f"[WeatherModule] 会话 {session_id} 的计划变化时间已过期，已重新计算")
+                    logger.debug(
+                            f"[WeatherModule] 会话 {session_id} "
+                            "的计划变化时间已过期，已重新计算"
+                        )
 
                 self._session_states[session_id] = {
-                    "current_weather": weather_data.get("current_weather", self.initial_weather),
+                    "current_weather": weather_data.get(
+                        "current_weather", self.initial_weather
+                    ),
                     "weather_start_time": weather_start_time,
                     "planned_change_time": planned_change_time,
                     "last_heavy_rain_time": last_heavy_rain_time,
                 }
-                logger.debug(f"[WeatherModule] 从文件加载会话 {session_id} 天气: {weather_data.get('current_weather')}")
+                logger.debug(
+                    f"[WeatherModule] 从文件加载会话 {session_id} 天气: "
+                    f"{weather_data.get('current_weather')}"
+                )
                 return True
         except Exception as e:
             logger.error(f"[WeatherModule] 加载会话 {session_id} 天气状态时出错: {e}")
@@ -258,13 +385,19 @@ class WeatherModule:
             state = self._session_states.get(session_id, {})
 
             weather_start_time = state.get("weather_start_time")
-            start_time_str = weather_start_time.isoformat() if weather_start_time else None
+            start_time_str = (
+                weather_start_time.isoformat() if weather_start_time else None
+            )
 
             planned_change_time = state.get("planned_change_time")
-            change_time_str = planned_change_time.isoformat() if planned_change_time else None
+            change_time_str = (
+                planned_change_time.isoformat() if planned_change_time else None
+            )
 
             last_heavy_rain_time = state.get("last_heavy_rain_time")
-            heavy_rain_str = last_heavy_rain_time.isoformat() if last_heavy_rain_time else None
+            heavy_rain_str = (
+                last_heavy_rain_time.isoformat() if last_heavy_rain_time else None
+            )
 
             weather_data = {
                 "current_weather": state.get("current_weather", self.initial_weather),
@@ -272,7 +405,9 @@ class WeatherModule:
                 "planned_change_time": change_time_str,
                 "last_heavy_rain_time": heavy_rain_str,
             }
-            self.data_manager.update_session_data(session_id, "weather_state", weather_data)
+            self.data_manager.update_session_data(
+                session_id, "weather_state", weather_data
+            )
             logger.debug(f"[WeatherModule] 已保存会话 {session_id} 的天气状态")
         except Exception as e:
             logger.error(f"[WeatherModule] 保存会话 {session_id} 天气状态时出错: {e}")
@@ -377,13 +512,12 @@ class WeatherModule:
             "spring": "春天",
             "summer": "夏天",
             "autumn": "秋天",
-            "winter": "冬天"
+            "winter": "冬天",
         }
         season_name = season_names.get(season, season)
 
         return self.season_prompt_template.format(
-            season=season_name,
-            season_desc=season_desc
+            season=season_name, season_desc=season_desc
         )
 
     def get_available_special_weathers(self, dt: datetime | None = None) -> list[str]:
@@ -446,7 +580,9 @@ class WeatherModule:
 
         return True
 
-    def _calculate_next_change_time(self, weather: str, start_time: datetime | None = None) -> datetime:
+    def _calculate_next_change_time(
+        self, weather: str, start_time: datetime | None = None
+    ) -> datetime:
         """
         计算下一次天气变化的时间
 
@@ -481,7 +617,9 @@ class WeatherModule:
             weather: 新天气名称
         """
         if not self.enable_llm_style:
-            logger.debug(f"[WeatherModule] LLM 风格生成已禁用，使用默认风格 for {weather}")
+            logger.debug(
+                f"[WeatherModule] LLM 风格生成已禁用，使用默认风格 for {weather}"
+            )
             return
 
         if not self._context:
@@ -514,19 +652,21 @@ class WeatherModule:
                 weather=weather,
                 emotion=emotion.get("emotion", "平静"),
                 vitality=vitality,
-                personality_tendency=personality_tendency
+                personality_tendency=personality_tendency,
             )
 
             response = await self._context.llm_generate(
                 chat_provider_id=provider_id,
                 prompt=user_prompt,
-                system_prompt=self.llm_style_system_prompt
+                system_prompt=self.llm_style_system_prompt,
             )
 
             if response and response.completion_text:
                 style = response.completion_text.strip()
                 self._cache_style(weather, style)
-                logger.info(f"[WeatherModule] LLM 生成风格指令 for {weather}: {style[:50]}...")
+                logger.info(
+                    f"[WeatherModule] LLM 生成风格指令 for {weather}: {style[:50]}..."
+                )
             else:
                 logger.warning(f"[WeatherModule] LLM 未返回有效响应 for {weather}")
 
@@ -597,7 +737,7 @@ class WeatherModule:
             weather=weather,
             emotion=emotion.get("emotion", "平静"),
             vitality=vitality,
-            personality_tendency=personality_tendency
+            personality_tendency=personality_tendency,
         )
 
         try:
@@ -614,13 +754,15 @@ class WeatherModule:
             response = await self._context.llm_generate(
                 chat_provider_id=provider_id,
                 prompt=user_prompt,
-                system_prompt=self.llm_style_system_prompt
+                system_prompt=self.llm_style_system_prompt,
             )
 
             if response and response.completion_text:
                 style = response.completion_text.strip()
                 self._cache_style(weather, style)
-                logger.info(f"[WeatherModule] LLM生成风格指令 for {weather}: {style[:50]}...")
+                logger.info(
+                    f"[WeatherModule] LLM生成风格指令 for {weather}: {style[:50]}..."
+                )
                 return style
             else:
                 logger.warning("[WeatherModule] LLM未返回有效响应，使用默认风格")
@@ -654,9 +796,14 @@ class WeatherModule:
 
         # 如果是新会话或首次检查，设置计划变化时间
         if state["planned_change_time"] is None:
-            state["planned_change_time"] = self._calculate_next_change_time(current_weather, dt)
+            state["planned_change_time"] = self._calculate_next_change_time(
+                current_weather, dt
+            )
             self._save_session_state(session_id, state)
-            logger.debug(f"[WeatherModule] 初始化天气变化计划：{current_weather} 将在 {state['planned_change_time']} 后变化")
+            logger.debug(
+                f"[WeatherModule] 初始化天气变化计划：{current_weather} "
+                f"将在 {state['planned_change_time']} 后变化"
+            )
             return current_weather, False
 
         # 检查是否到达计划变化时间
@@ -669,7 +816,9 @@ class WeatherModule:
 
         if new_weather == current_weather:
             # 如果随机到相同天气，重新计算时间
-            state["planned_change_time"] = self._calculate_next_change_time(current_weather, dt)
+            state["planned_change_time"] = self._calculate_next_change_time(
+                current_weather, dt
+            )
             self._save_session_state(session_id, state)
             return current_weather, False
 
@@ -683,9 +832,14 @@ class WeatherModule:
             state["last_heavy_rain_time"] = dt
 
         self._invalidate_style_cache(new_weather)
-        logger.info(f"[WeatherModule] 天气自动变化：{old_weather} -> {new_weather} (当前季节: {self.get_current_season(dt)}, 系数: {self.get_season_change_coefficient(dt):.1f})")
+        logger.info(
+            f"[WeatherModule] 天气自动变化：{old_weather} -> {new_weather} "
+            f"(当前季节: {self.get_current_season(dt)}, "
+            f"系数: {self.get_season_change_coefficient(dt):.1f})"
+        )
 
         import asyncio
+
         asyncio.create_task(self._generate_and_cache_style_on_change(new_weather))
 
         self._save_session_state(session_id, state)
@@ -737,10 +891,20 @@ class WeatherModule:
 
     def get_emotion_params(self, weather: str) -> dict[str, Any]:
         """获取天气对应的情绪参数"""
-        return self.emotion_map.get(weather, self.emotion_map.get("晴", {
-            "vitality": 60, "tenderness": 0, "extraversion": 0,
-            "introspection": 0, "emotion": "平静", "default_style_template": "你感到平静，说话平和。"
-        }))
+        return self.emotion_map.get(
+            weather,
+            self.emotion_map.get(
+                "晴",
+                {
+                    "vitality": 60,
+                    "tenderness": 0,
+                    "extraversion": 0,
+                    "introspection": 0,
+                    "emotion": "平静",
+                    "default_style_template": "你感到平静，说话平和。",
+                },
+            ),
+        )
 
     def get_weather_coefficient(self, weather: str) -> float:
         """获取天气系数（用于困倦计算）"""
@@ -783,7 +947,9 @@ class WeatherModule:
             if extraversion > 20 and "outgoing" in extraversion_rules:
                 instructions.append(extraversion_rules["outgoing"].get("template", ""))
             elif extraversion < -20 and "introverted" in extraversion_rules:
-                instructions.append(extraversion_rules["introverted"].get("template", ""))
+                instructions.append(
+                    extraversion_rules["introverted"].get("template", "")
+                )
 
             emotion_keywords = self.style_rules.get("emotion_keywords", {})
             if emotion_name in emotion_keywords:
@@ -877,7 +1043,6 @@ class WeatherModule:
     def get_session_weather_info(self, session_id: str) -> dict[str, Any]:
         """获取会话的天气信息"""
         weather = self.get_current_weather(session_id)
-        state = self._get_session_state(session_id)
 
         return {
             "current_weather": weather,

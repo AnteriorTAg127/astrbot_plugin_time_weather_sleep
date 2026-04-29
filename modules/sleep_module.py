@@ -20,7 +20,8 @@ class NightmareConfig:
         初始化噩梦配置
 
         Args:
-            config: 配置字典，包含 weather_nightmare_coefficients, nightmare_check_interval, nightmare_base_probability
+            config: 配置字典，包含 weather_nightmare_coefficients,
+                nightmare_check_interval, nightmare_base_probability
         """
         if config is None:
             config = {}
@@ -175,19 +176,20 @@ class SleepModule:
         self.insomnia_prob_high = config.get("insomnia_probability_high", 0.02)
 
         # 醒来困倦恢复配置
-        self.wake_tiredness_reduction = config.get(
-            "wake_tiredness_reduction", 50
-        )
+        self.wake_tiredness_reduction = config.get("wake_tiredness_reduction", 50)
         self.wake_tiredness_reduction_interrupted = config.get(
             "wake_tiredness_reduction_interrupted", 20
         )
 
         # 困倦等级阈值配置
-        self.tiredness_thresholds = config.get("tiredness_thresholds", {
-            "mild": 50,
-            "significant": 80,
-            "extreme": 100,
-        })
+        self.tiredness_thresholds = config.get(
+            "tiredness_thresholds",
+            {
+                "mild": 50,
+                "significant": 80,
+                "extreme": 100,
+            },
+        )
 
         # 睡眠窗口配置
         self.night_window = config.get(
@@ -301,13 +303,15 @@ class SleepModule:
                         "consecutive_messages": 0,
                         "wake_up_grumpy": False,
                         "last_wake_time": None,
-                        "pre_sleep_messages": sleep_data.get("pre_sleep_messages", []),  # 恢复入睡前消息记录
+                        "pre_sleep_messages": sleep_data.get(
+                            "pre_sleep_messages", []
+                        ),  # 恢复入睡前消息记录
                     }
                     # 计算困倦等级
                     self._update_tiredness_level(state)
                     self._session_states[session_id] = state
                     logger.debug(f"[SleepModule] 已加载会话 {session_id} 的状态")
-        except (OSError, IOError, ValueError) as e:
+        except (OSError, ValueError) as e:
             logger.error(f"[SleepModule] 加载会话状态时出错: {e}")
         except Exception as e:
             logger.error(f"[SleepModule] 加载会话状态时发生未知错误: {e}")
@@ -333,7 +337,7 @@ class SleepModule:
                 session_id, "sleep_state_data", sleep_data
             )
             logger.debug(f"[SleepModule] 已保存会话 {session_id} 的状态")
-        except (OSError, IOError) as e:
+        except OSError as e:
             logger.error(f"[SleepModule] 保存会话状态时出错: {e}")
         except Exception as e:
             logger.error(f"[SleepModule] 保存会话状态时发生未知错误: {e}")
@@ -393,13 +397,16 @@ class SleepModule:
                     "consecutive_messages": 0,
                     "wake_up_grumpy": False,
                     "last_wake_time": None,
-                    "pre_sleep_messages": sleep_data.get("pre_sleep_messages", []),  # 恢复入睡前消息记录
+                    "pre_sleep_messages": sleep_data.get(
+                        "pre_sleep_messages", []
+                    ),  # 恢复入睡前消息记录
                 }
                 # 计算困倦等级
                 self._update_tiredness_level(state)
                 self._session_states[session_id] = state
                 logger.debug(
-                    f"[SleepModule] 从文件加载会话 {session_id}: 困倦={sleep_data.get('tiredness')}"
+                    f"[SleepModule] 从文件加载会话 {session_id}: "
+                    f"困倦={sleep_data.get('tiredness')}"
                 )
                 return True
         except (ValueError, KeyError) as e:
@@ -476,7 +483,8 @@ class SleepModule:
         self._update_tiredness_level(state)
         self._save_session_state(session_id, state)
         logger.debug(
-            f"[SleepModule] 设置困倦指数: {old_value} -> {state['tiredness']} (目标: {value})"
+            f"[SleepModule] 设置困倦指数: "
+            f"{old_value} -> {state['tiredness']} (目标: {value})"
         )
 
     def _update_tiredness_level(self, state: dict[str, Any]):
@@ -590,7 +598,9 @@ class SleepModule:
         self._update_tiredness_level(state)
         self._save_session_state(session_id, state)
         logger.debug(
-            f"[SleepModule] 更新困倦指数: {old_value} -> {state['tiredness']} (变化: {delta_tiredness:+.2f}, 时间因子: {time_factor}, 回复因子: {reply_factor})"
+            f"[SleepModule] 更新困倦指数: {old_value} -> {state['tiredness']} "
+            f"(变化: {delta_tiredness:+.2f}, "
+            f"时间因子: {time_factor}, 回复因子: {reply_factor})"
         )
 
         return int(state["tiredness"])
@@ -637,7 +647,13 @@ class SleepModule:
             # 如果不在任何睡眠窗口，默认使用夜间睡眠
             effective_sleep_type = window_type if window_type else "night"
             return self._enter_sleep(
-                session_id, effective_sleep_type, dt, weather, vitality, melancholy, anxiety
+                session_id,
+                effective_sleep_type,
+                dt,
+                weather,
+                vitality,
+                melancholy,
+                anxiety,
             )
 
         # 普通入睡尝试
@@ -918,7 +934,10 @@ class SleepModule:
         state = self._get_session_state(session_id)
         state["sleep_quality"] = max(0.2, state["sleep_quality"] - 0.1)
         self._save_session_state(session_id, state)
-        logger.debug(f"[SleepModule] 会话 {session_id} 被吵醒，睡眠质量降至 {state['sleep_quality']:.2f}")
+        logger.debug(
+            f"[SleepModule] 会话 {session_id} "
+            f"被吵醒，睡眠质量降至 {state['sleep_quality']:.2f}"
+        )
 
     def _generate_sleep_timeline(
         self, duration_minutes: int, sleep_type: str
@@ -1139,9 +1158,7 @@ class SleepModule:
         self._save_session_state(session_id, state)
         return False, "继续睡眠"
 
-    def _check_nightmare(
-        self, session_id: str, dt: datetime, weather: str
-    ) -> bool:
+    def _check_nightmare(self, session_id: str, dt: datetime, weather: str) -> bool:
         """
         检查是否噩梦惊醒
 
@@ -1166,10 +1183,14 @@ class SleepModule:
 
         # 计算噩梦概率
         quality = state.get("sleep_quality", 1.0)
-        weather_coeff = self.nightmare_config.weather_nightmare_coefficients.get(weather, 1.0)
+        weather_coeff = self.nightmare_config.weather_nightmare_coefficients.get(
+            weather, 1.0
+        )
 
         # 噩梦概率 = 基础概率 * (1 - 睡眠质量) * 天气系数
-        nightmare_prob = self.nightmare_config.base_nightmare_prob * (1 - quality) * weather_coeff
+        nightmare_prob = (
+            self.nightmare_config.base_nightmare_prob * (1 - quality) * weather_coeff
+        )
 
         if random.random() < nightmare_prob:
             state["nightmare_wake"] = True
@@ -1227,12 +1248,16 @@ class SleepModule:
             grumpy = True
 
         state["wake_up_grumpy"] = grumpy
-        state["grumpy_remaining_rounds"] = self.grumpy_duration_rounds if grumpy else 0  # 起床气持续轮数
+        state["grumpy_remaining_rounds"] = (
+            self.grumpy_duration_rounds if grumpy else 0
+        )  # 起床气持续轮数
 
         # 检查是否经过至少一个完整的睡眠周期（90分钟）
         sleep_duration_minutes = 0
         if state["sleep_start_time"]:
-            sleep_duration_minutes = (dt - state["sleep_start_time"]).total_seconds() / 60
+            sleep_duration_minutes = (
+                dt - state["sleep_start_time"]
+            ).total_seconds() / 60
 
         # 生成梦境（使用LLM）：只生成一个，且必须至少经过一个睡眠周期
         dream = None
@@ -1338,9 +1363,18 @@ class SleepModule:
             if response and response.completion_text:
                 dream_content = response.completion_text.strip()
                 # 检测是否为噩梦
-                is_dream_nightmare = is_nightmare or "[噩梦]" in dream_content or "噩梦" in dream_content[:10]
+                is_dream_nightmare = (
+                    is_nightmare
+                    or "[噩梦]" in dream_content
+                    or "噩梦" in dream_content[:10]
+                )
                 # 清理标记
-                dream_content = dream_content.replace("[噩梦]", "").replace("噩梦：", "").replace("噩梦:", "").strip()
+                dream_content = (
+                    dream_content.replace("[噩梦]", "")
+                    .replace("噩梦：", "")
+                    .replace("噩梦:", "")
+                    .strip()
+                )
 
                 if dream_content:
                     logger.debug(f"[SleepModule] 生成梦境: {dream_content[:30]}...")
@@ -1419,10 +1453,12 @@ class SleepModule:
 
             # 取最后10条消息
             recent_msgs = messages[-10:] if len(messages) > 10 else messages
-            msg_text = "\n".join([
-                f"{i+1}. {m.get('sender', '用户')}: {m.get('content', '')}"
-                for i, m in enumerate(recent_msgs)
-            ])
+            msg_text = "\n".join(
+                [
+                    f"{i + 1}. {m.get('sender', '用户')}: {m.get('content', '')}"
+                    for i, m in enumerate(recent_msgs)
+                ]
+            )
 
             prompt = self.wake_summary_prompt_template.format(messages=msg_text)
 

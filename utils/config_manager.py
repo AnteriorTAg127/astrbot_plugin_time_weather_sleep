@@ -277,13 +277,18 @@ class ConfigManager:
         time_templates = {**default_templates, **user_templates}
 
         # 调试：记录实际使用的模板
-        logger.info(f"[TimeConfig] 使用的 time_template: {time_templates.get('time_template', '默认')}")
+        logger.info(
+            f"[TimeConfig] 使用的 time_template: "
+            f"{time_templates.get('time_template', '默认')}"
+        )
 
         return {
             "time_rounding_minutes": self._config.get("time_rounding_minutes", 30),
             "enable_date_in_prompt": self._config.get("enable_date_in_prompt", True),
             "enable_time_in_prompt": self._config.get("enable_time_in_prompt", True),
-            "enable_time_query_detection": self._config.get("enable_time_query_detection", True),
+            "enable_time_query_detection": self._config.get(
+                "enable_time_query_detection", True
+            ),
             "time_periods": time_periods,
             "time_templates": time_templates,
         }
@@ -293,7 +298,10 @@ class ConfigManager:
         from ..modules.weather_module import WeatherModule
 
         # 默认配置
-        default_chain = {"main_chain": WeatherModule.DEFAULT_WEATHER_CHAIN, "special_weathers": WeatherModule.SPECIAL_WEATHERS}
+        default_chain = {
+            "main_chain": WeatherModule.DEFAULT_WEATHER_CHAIN,
+            "special_weathers": WeatherModule.SPECIAL_WEATHERS,
+        }
 
         # 新的天气变化时长配置
         default_duration_config = {
@@ -312,20 +320,20 @@ class ConfigManager:
                 "spring": [3, 4, 5],
                 "summer": [6, 7, 8],
                 "autumn": [9, 10, 11],
-                "winter": [12, 1, 2]
+                "winter": [12, 1, 2],
             },
             "season_change_coefficients": {
                 "spring": 1.2,
                 "summer": 0.8,
                 "autumn": 1.0,
-                "winter": 0.6
+                "winter": 0.6,
             },
             "season_templates": {
                 "spring": "春天，万物复苏，你感到充满活力。",
                 "summer": "夏天，阳光明媚，你感到热情奔放。",
                 "autumn": "秋天，落叶飘零，你感到些许惆怅。",
-                "winter": "冬天，寒风凛冽，你感到沉静内敛。"
-            }
+                "winter": "冬天，寒风凛冽，你感到沉静内敛。",
+            },
         }
 
         default_templates = {
@@ -342,32 +350,55 @@ class ConfigManager:
             "separator": "\n",
         }
         default_llm_style = {
-            "system_prompt": "你是一位语言风格设计专家。根据天气和情绪参数，设计独特的说话风格指令。指令应当具体、可执行，且能明显区分不同情绪状态。避免使用套话，注重语言特征的独特性。",
-            "user_prompt_template": "请根据以下参数设计说话风格（30-60字）：\n\n【天气】{weather}\n【情绪】{emotion}\n【活力值】{vitality}/100\n【性格倾向】{personality_tendency}\n\n【设计要求】\n1. 语气：根据活力值调整（高活力=轻快/活泼，低活力=慵懒/沉重）\n2. 句式：根据情绪选择（愉悦=感叹句/短句，忧郁=长句/省略号，焦躁=破碎句/反问）\n3. 用词：体现情绪特征（宁静=柔和词汇，紧张=尖锐词汇，伤感=诗意词汇）\n4. 节奏：根据活力值调整语速（高活力=快速连贯，低活力=缓慢停顿）\n5. 绝对禁止：使用'我记得''我总觉得'等固定表达\n6. 必须：使用具体的语言特征描述，而非抽象概念\n\n直接输出风格指令，不要解释。",
+            "system_prompt": "你是一位语言风格设计专家。根据天气和情绪参数，设计独特的说话风格指令。指令应当具体、可执行，且能明显区分不同情绪状态。避免使用套话，注重语言特征的独特性。",  # noqa: E501
+            "user_prompt_template": "请根据以下参数设计说话风格（30-60字）：\n\n【天气】{weather}\n【情绪】{emotion}\n【活力值】{vitality}/100\n【性格倾向】{personality_tendency}\n\n【设计要求】\n1. 语气：根据活力值调整（高活力=轻快/活泼，低活力=慵懒/沉重）\n2. 句式：根据情绪选择（愉悦=感叹句/短句，忧郁=长句/省略号，焦躁=破碎句/反问）\n3. 用词：体现情绪特征（宁静=柔和词汇，紧张=尖锐词汇，伤感=诗意词汇）\n4. 节奏：根据活力值调整语速（高活力=快速连贯，低活力=缓慢停顿）\n5. 绝对禁止：使用'我记得''我总觉得'等固定表达\n6. 必须：使用具体的语言特征描述，而非抽象概念\n\n直接输出风格指令，不要解释。",  # noqa: E501
         }
 
         # 解析各个独立配置项
         weather_chain = self._parse_json_config("weather_chain_config", default_chain)
-        weather_duration_config = self._parse_json_config("weather_change_duration_config", default_duration_config)
+        weather_duration_config = self._parse_json_config(
+            "weather_change_duration_config", default_duration_config
+        )
         season_config = self._parse_json_config("season_config", default_season_config)
-        emotion_mapping = self._parse_json_config("emotion_mapping_config", WeatherModule.DEFAULT_EMOTION_MAP)
-        weather_coefficients = self._parse_json_config("weather_coefficients_config", WeatherModule.DEFAULT_WEATHER_COEFFICIENTS)
-        system_prompt_templates = self._parse_json_config("weather_prompt_templates", default_templates)
-        season_prompt_templates = self._parse_json_config("season_prompt_templates", default_season_prompt_templates)
-        llm_style_config = self._parse_json_config("llm_style_config", default_llm_style)
+        emotion_mapping = self._parse_json_config(
+            "emotion_mapping_config", WeatherModule.DEFAULT_EMOTION_MAP
+        )
+        weather_coefficients = self._parse_json_config(
+            "weather_coefficients_config", WeatherModule.DEFAULT_WEATHER_COEFFICIENTS
+        )
+        system_prompt_templates = self._parse_json_config(
+            "weather_prompt_templates", default_templates
+        )
+        season_prompt_templates = self._parse_json_config(
+            "season_prompt_templates", default_season_prompt_templates
+        )
+        llm_style_config = self._parse_json_config(
+            "llm_style_config", default_llm_style
+        )
 
         # 天气链配置
-        main_chain = weather_chain.get("main_chain", WeatherModule.DEFAULT_WEATHER_CHAIN)
-        special_weathers = weather_chain.get("special_weathers", WeatherModule.SPECIAL_WEATHERS)
-        special_weather_seasons = weather_chain.get("special_weather_seasons", {
-            "雪": ["winter"],
-            "雷阵雨": ["spring", "summer"],
-            "雾": ["autumn", "winter"]
-        })
-        special_weather_trigger_probability = weather_chain.get("special_weather_trigger_probability", 0.1)
+        main_chain = weather_chain.get(
+            "main_chain", WeatherModule.DEFAULT_WEATHER_CHAIN
+        )
+        special_weathers = weather_chain.get(
+            "special_weathers", WeatherModule.SPECIAL_WEATHERS
+        )
+        special_weather_seasons = weather_chain.get(
+            "special_weather_seasons",
+            {
+                "雪": ["winter"],
+                "雷阵雨": ["spring", "summer"],
+                "雾": ["autumn", "winter"],
+            },
+        )
+        special_weather_trigger_probability = weather_chain.get(
+            "special_weather_trigger_probability", 0.1
+        )
 
         # 调试：记录实际使用的配置
-        logger.info(f"[WeatherConfig] 使用 emotion_mapping 键: {list(emotion_mapping.keys())}")
+        logger.info(
+            f"[WeatherConfig] 使用 emotion_mapping 键: {list(emotion_mapping.keys())}"
+        )
         logger.info(f"[WeatherConfig] 使用 weather_chain: {main_chain}")
         logger.info(f"[WeatherConfig] 季节系统: {season_config.get('enable', False)}")
 
@@ -383,7 +414,9 @@ class ConfigManager:
                 "main_chain": main_chain,
                 "special_weathers": special_weathers,
                 "special_weather_seasons": special_weather_seasons,
-                "special_weather_trigger_probability": special_weather_trigger_probability,
+                "special_weather_trigger_probability": (
+                    special_weather_trigger_probability
+                ),
             },
             # 其他配置
             "enable_emotion_mapping": True,
@@ -395,9 +428,13 @@ class ConfigManager:
             "system_prompt_templates": system_prompt_templates,
             "season_prompt_templates": season_prompt_templates,
             "enable_llm_style": self._config.get("weather_enable_llm_style", True),
-            "llm_style_cache_ttl_hours": self._config.get("weather_llm_style_cache_ttl", 24),
+            "llm_style_cache_ttl_hours": self._config.get(
+                "weather_llm_style_cache_ttl", 24
+            ),
             "llm_style_system_prompt": llm_style_config.get("system_prompt", ""),
-            "llm_style_user_prompt_template": llm_style_config.get("user_prompt_template", ""),
+            "llm_style_user_prompt_template": llm_style_config.get(
+                "user_prompt_template", ""
+            ),
             "style_instruction_rules": {},
         }
 
@@ -425,7 +462,9 @@ class ConfigManager:
             "significant": 80,
             "extreme": 100,
         }
-        tiredness_thresholds = self._parse_json_config("tiredness_thresholds_config", default_tiredness_thresholds)
+        tiredness_thresholds = self._parse_json_config(
+            "tiredness_thresholds_config", default_tiredness_thresholds
+        )
 
         # 解析梦境配置
         default_dream_config = {
@@ -456,29 +495,6 @@ class ConfigManager:
         }
         grumpy_config = self._parse_json_config("grumpy_config", default_grumpy_config)
 
-        # 默认梦境生成prompt
-        default_dream_prompt = """请为角色生成{N}个梦境片段。
-
-【角色设定】
-{personality}
-
-【睡眠期间天气】{weather}
-
-【睡前对话摘要】
-{summary}
-
-【睡眠质量】{quality}/1.2
-
-【要求】
-1. 每个梦境片段20-40字
-2. 描述模糊、可能荒诞、像真实记忆
-3. 若N>1，梦境之间应有轻微的时间顺序感
-4. 噩梦标记：在噩梦片段前加"[噩梦]"
-5. 根据睡眠质量调整梦境清晰度（质量低=更混乱）
-6. 天气影响梦境氛围（雨天=潮湿/阴暗意象，晴天=明亮意象）
-
-请直接输出梦境片段列表，每行一个，不要编号，不要解释。"""
-
         # 默认消息总结prompt
         default_summary_prompt = """请总结以下睡眠期间收到的消息（最后10条）：
 
@@ -494,33 +510,75 @@ class ConfigManager:
             # 困倦等级阈值配置
             "tiredness_thresholds": tiredness_thresholds,
             # 睡眠系统配置
-            "night_sleep_window": sleep_config.get("night_sleep_window", default_sleep_config["night_sleep_window"]),
-            "nap_window": sleep_config.get("nap_window", default_sleep_config["nap_window"]),
-            "nap_duration_minutes": sleep_config.get("nap_duration_minutes", default_sleep_config["nap_duration_minutes"]),
-            "max_night_sleep_hours": sleep_config.get("max_night_sleep_hours", default_sleep_config["max_night_sleep_hours"]),
-            "min_night_sleep_hours": sleep_config.get("min_night_sleep_hours", default_sleep_config["min_night_sleep_hours"]),
-            "insomnia_probability": sleep_config.get("insomnia_probability", default_sleep_config["insomnia_probability"]),
-            "insomnia_probability_high": sleep_config.get("insomnia_probability_high", default_sleep_config["insomnia_probability_high"]),
-            "base_wake_probability": sleep_config.get("base_wake_probability", default_sleep_config["base_wake_probability"]),
-            "morning_wake_start": sleep_config.get("morning_wake_start", default_sleep_config["morning_wake_start"]),
+            "night_sleep_window": sleep_config.get(
+                "night_sleep_window", default_sleep_config["night_sleep_window"]
+            ),
+            "nap_window": sleep_config.get(
+                "nap_window", default_sleep_config["nap_window"]
+            ),
+            "nap_duration_minutes": sleep_config.get(
+                "nap_duration_minutes", default_sleep_config["nap_duration_minutes"]
+            ),
+            "max_night_sleep_hours": sleep_config.get(
+                "max_night_sleep_hours", default_sleep_config["max_night_sleep_hours"]
+            ),
+            "min_night_sleep_hours": sleep_config.get(
+                "min_night_sleep_hours", default_sleep_config["min_night_sleep_hours"]
+            ),
+            "insomnia_probability": sleep_config.get(
+                "insomnia_probability", default_sleep_config["insomnia_probability"]
+            ),
+            "insomnia_probability_high": sleep_config.get(
+                "insomnia_probability_high",
+                default_sleep_config["insomnia_probability_high"],
+            ),
+            "base_wake_probability": sleep_config.get(
+                "base_wake_probability", default_sleep_config["base_wake_probability"]
+            ),
+            "morning_wake_start": sleep_config.get(
+                "morning_wake_start", default_sleep_config["morning_wake_start"]
+            ),
             # 醒来困倦恢复配置
-            "wake_tiredness_reduction": sleep_config.get("wake_tiredness_reduction", default_sleep_config["wake_tiredness_reduction"]),
-            "wake_tiredness_reduction_interrupted": sleep_config.get("wake_tiredness_reduction_interrupted", default_sleep_config["wake_tiredness_reduction_interrupted"]),
+            "wake_tiredness_reduction": sleep_config.get(
+                "wake_tiredness_reduction",
+                default_sleep_config["wake_tiredness_reduction"],
+            ),
+            "wake_tiredness_reduction_interrupted": sleep_config.get(
+                "wake_tiredness_reduction_interrupted",
+                default_sleep_config["wake_tiredness_reduction_interrupted"],
+            ),
             # 梦境配置
-            "enable_dream_generation": dream_config.get("enable_dream_generation", True),
+            "enable_dream_generation": dream_config.get(
+                "enable_dream_generation", True
+            ),
             "max_dreams_per_night": dream_config.get("max_dreams_per_night", 7),
-            "nightmare_check_interval": dream_config.get("nightmare_check_interval", 15),
-            "nightmare_base_probability": dream_config.get("nightmare_base_probability", 0.1),
-            "weather_nightmare_coefficients": dream_config.get("weather_nightmare_coefficients", default_dream_config["weather_nightmare_coefficients"]),
+            "nightmare_check_interval": dream_config.get(
+                "nightmare_check_interval", 15
+            ),
+            "nightmare_base_probability": dream_config.get(
+                "nightmare_base_probability", 0.1
+            ),
+            "weather_nightmare_coefficients": dream_config.get(
+                "weather_nightmare_coefficients",
+                default_dream_config["weather_nightmare_coefficients"],
+            ),
             # Prompt模板
-            "single_dream_prompt_template": self._config.get("single_dream_prompt_template", ""),
-            "insomnia_check_prompt_template": self._config.get("insomnia_check_prompt_template", ""),
-            "wake_summary_prompt_template": self._config.get("wake_summary_prompt_template", default_summary_prompt),
+            "single_dream_prompt_template": self._config.get(
+                "single_dream_prompt_template", ""
+            ),
+            "insomnia_check_prompt_template": self._config.get(
+                "insomnia_check_prompt_template", ""
+            ),
+            "wake_summary_prompt_template": self._config.get(
+                "wake_summary_prompt_template", default_summary_prompt
+            ),
             # 起床气配置
             "grumpy_duration_rounds": grumpy_config.get("duration_rounds", 3),
             "grumpy_vitality_penalty": grumpy_config.get("vitality_penalty", 20),
             "grumpy_attack_bonus": grumpy_config.get("attack_bonus", 30),
-            "grumpy_random_probability": grumpy_config.get("random_trigger_probability", 0.15),
+            "grumpy_random_probability": grumpy_config.get(
+                "random_trigger_probability", 0.15
+            ),
         }
 
     def get_tiredness_factors(self) -> dict[str, Any]:

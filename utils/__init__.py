@@ -6,7 +6,7 @@
 
 from .config_manager import ConfigManager
 from .data_manager import DataManager
-from .rate_limiter import RateLimiter, Debouncer, LLMCallQueue, BatchProcessor
+from .rate_limiter import BatchProcessor, Debouncer, LLMCallQueue, RateLimiter
 
 __all__ = [
     "ConfigManager",
