@@ -5,9 +5,10 @@
 这是插件自己的数据管理实现。
 """
 
+import asyncio
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from astrbot.api import logger
@@ -41,6 +42,9 @@ class DataManager:
         # 初始化节流器，用于延迟保存
         self._save_debouncer = Debouncer(delay=self.SAVE_DELAY)
         self._pending_save = False
+
+        # 跟踪未完成的异步保存任务
+        self._pending_tasks: set[asyncio.Task] = set()
 
     def _ensure_data_dir(self):
         """确保数据目录存在"""
@@ -104,9 +108,28 @@ class DataManager:
         except Exception as e:
             logger.error(f"保存数据时发生未知错误: {e}")
 
-    async def _save_data_async(self):
-        """异步保存数据到文件"""
-        self._save_data_sync()
+    def _create_tracked_task(self, coro) -> asyncio.Task:
+        """创建并跟踪一个异步任务，任务完成后自动移除"""
+        task = asyncio.create_task(coro)
+        self._pending_tasks.add(task)
+
+        def _on_done(t):
+            try:
+                exc = t.exception()
+                if exc:
+                    logger.error(f"跟踪的异步任务发生未处理异常: {exc}")
+            except (asyncio.CancelledError, asyncio.InvalidStateError):
+                pass
+            except Exception:
+                pass
+            finally:
+                try:
+                    self._pending_tasks.discard(t)
+                except Exception:
+                    pass
+
+        task.add_done_callback(_on_done)
+        return task
 
     async def save_data(self, immediate: bool = False):
         """
@@ -119,7 +142,7 @@ class DataManager:
             self._save_data_sync()
         else:
             self._pending_save = True
-            await self._save_debouncer.call(self._save_data_async)
+            await self._save_debouncer.call(self._save_data_sync)
 
     def get_session_data(self, session_id: str) -> dict[str, Any]:
         """
@@ -145,8 +168,7 @@ class DataManager:
             self._data["sessions"] = {}
         self._data["sessions"][session_id] = data
         # 使用节流保存
-        import asyncio
-        asyncio.create_task(self.save_data(immediate=False))
+        self._create_tracked_task(self.save_data(immediate=False))
 
     def update_session_data(self, session_id: str, key: str, value: Any):
         """
@@ -163,11 +185,14 @@ class DataManager:
             self._data["sessions"][session_id] = {}
         self._data["sessions"][session_id][key] = value
         # 使用节流保存
-        import asyncio
-        asyncio.create_task(self.save_data(immediate=False))
+        self._create_tracked_task(self.save_data(immediate=False))
 
     async def flush(self):
         """立即刷新所有待保存的数据"""
+        # 等待所有未完成的异步保存任务
+        if self._pending_tasks:
+            pending = list(self._pending_tasks)
+            await asyncio.gather(*pending, return_exceptions=True)
         await self._save_debouncer.flush()
         if self._pending_save:
             self._save_data_sync()
@@ -191,8 +216,7 @@ class DataManager:
         if "sessions" in self._data and session_id in self._data["sessions"]:
             del self._data["sessions"][session_id]
             # 使用节流保存
-            import asyncio
-            asyncio.create_task(self.save_data(immediate=False))
+            self._create_tracked_task(self.save_data(immediate=False))
 
     def clear_all_data(self):
         """清除所有数据"""
@@ -225,8 +249,7 @@ class DataManager:
         """
         self._data[key] = value
         # 使用节流保存
-        import asyncio
-        asyncio.create_task(self.save_data(immediate=False))
+        self._create_tracked_task(self.save_data(immediate=False))
 
     def get_data_file_path(self) -> str:
         """

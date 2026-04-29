@@ -162,6 +162,14 @@ class WeatherModule:
                         except Exception:
                             pass
 
+                    # 检查计划变化时间是否已过期，如果过期则重新计算
+                    now = datetime.now()
+                    if planned_change_time is not None and planned_change_time < now:
+                        current_weather = weather_data.get("current_weather", self.initial_weather)
+                        planned_change_time = self._calculate_next_change_time(current_weather, now)
+                        weather_start_time = now
+                        logger.debug(f"[WeatherModule] 会话 {session_id} 的计划变化时间已过期，已重新计算")
+
                     self._session_states[session_id] = {
                         "current_weather": weather_data.get("current_weather", self.initial_weather),
                         "weather_start_time": weather_start_time,
@@ -221,6 +229,14 @@ class WeatherModule:
                         last_heavy_rain_time = datetime.fromisoformat(heavy_rain_str)
                     except Exception:
                         pass
+
+                # 检查计划变化时间是否已过期，如果过期则重新计算
+                now = datetime.now()
+                if planned_change_time is not None and planned_change_time < now:
+                    current_weather = weather_data.get("current_weather", self.initial_weather)
+                    planned_change_time = self._calculate_next_change_time(current_weather, now)
+                    weather_start_time = now
+                    logger.debug(f"[WeatherModule] 会话 {session_id} 的计划变化时间已过期，已重新计算")
 
                 self._session_states[session_id] = {
                     "current_weather": weather_data.get("current_weather", self.initial_weather),
@@ -689,7 +705,7 @@ class WeatherModule:
         # 检查暴雨冷却时间
         if state["last_heavy_rain_time"] is not None:
             time_since_heavy_rain = (
-                datetime.now() - state["last_heavy_rain_time"]
+                dt - state["last_heavy_rain_time"]
             ).total_seconds() / 3600
             if time_since_heavy_rain < self.heavy_rain_cooldown_hours:
                 return random.choice(self.heavy_rain_restricted_targets)

@@ -1,7 +1,7 @@
 name: astrbot_plugin_time_weather_sleep
 display_name: 时间天气睡眠感知插件
 desc: 为Bot提供拟人化的时间感知、虚拟天气系统和睡眠困倦机制，支持详细配置颗粒度、人格过滤和黑白名单
-version: v1.0.0
+version: v1.0.1
 author: AnteriorTAg127
 repo: https://github.com/AnteriorTAg127/astrbot_plugin_time_weather_sleep
 astrbot_min_version: v4.23.0

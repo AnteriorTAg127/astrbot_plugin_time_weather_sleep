@@ -283,6 +283,7 @@ class ConfigManager:
             "time_rounding_minutes": self._config.get("time_rounding_minutes", 30),
             "enable_date_in_prompt": self._config.get("enable_date_in_prompt", True),
             "enable_time_in_prompt": self._config.get("enable_time_in_prompt", True),
+            "enable_time_query_detection": self._config.get("enable_time_query_detection", True),
             "time_periods": time_periods,
             "time_templates": time_templates,
         }
@@ -413,6 +414,8 @@ class ConfigManager:
             "insomnia_probability_high": 0.02,
             "base_wake_probability": 0.15,
             "morning_wake_start": "06:30",
+            "wake_tiredness_reduction": 50,
+            "wake_tiredness_reduction_interrupted": 20,
         }
         sleep_config = self._parse_json_config("sleep_config", default_sleep_config)
 
@@ -500,6 +503,9 @@ class ConfigManager:
             "insomnia_probability_high": sleep_config.get("insomnia_probability_high", default_sleep_config["insomnia_probability_high"]),
             "base_wake_probability": sleep_config.get("base_wake_probability", default_sleep_config["base_wake_probability"]),
             "morning_wake_start": sleep_config.get("morning_wake_start", default_sleep_config["morning_wake_start"]),
+            # 醒来困倦恢复配置
+            "wake_tiredness_reduction": sleep_config.get("wake_tiredness_reduction", default_sleep_config["wake_tiredness_reduction"]),
+            "wake_tiredness_reduction_interrupted": sleep_config.get("wake_tiredness_reduction_interrupted", default_sleep_config["wake_tiredness_reduction_interrupted"]),
             # 梦境配置
             "enable_dream_generation": dream_config.get("enable_dream_generation", True),
             "max_dreams_per_night": dream_config.get("max_dreams_per_night", 7),

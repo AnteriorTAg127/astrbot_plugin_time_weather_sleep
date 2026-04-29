@@ -174,6 +174,14 @@ class SleepModule:
         self.insomnia_prob = config.get("insomnia_probability", 0.1)
         self.insomnia_prob_high = config.get("insomnia_probability_high", 0.02)
 
+        # 醒来困倦恢复配置
+        self.wake_tiredness_reduction = config.get(
+            "wake_tiredness_reduction", 50
+        )
+        self.wake_tiredness_reduction_interrupted = config.get(
+            "wake_tiredness_reduction_interrupted", 20
+        )
+
         # 困倦等级阈值配置
         self.tiredness_thresholds = config.get("tiredness_thresholds", {
             "mild": 50,
@@ -293,7 +301,7 @@ class SleepModule:
                         "consecutive_messages": 0,
                         "wake_up_grumpy": False,
                         "last_wake_time": None,
-                        "pre_sleep_messages": [],  # 入睡前的消息记录
+                        "pre_sleep_messages": sleep_data.get("pre_sleep_messages", []),  # 恢复入睡前消息记录
                     }
                     # 计算困倦等级
                     self._update_tiredness_level(state)
@@ -311,10 +319,15 @@ class SleepModule:
         try:
             state = self._session_states.get(session_id, {})
             # 只保存需要持久化的数据
+            pre_sleep_messages = state.get("pre_sleep_messages", [])
+            # 限制保存条数，避免数据过大
+            if len(pre_sleep_messages) > 20:
+                pre_sleep_messages = pre_sleep_messages[-20:]
             sleep_data = {
                 "tiredness": state.get("tiredness", self.initial_tiredness),
                 "sleep_state": state.get("sleep_state", SleepState.AWAKE).value,
                 "sleep_quality": state.get("sleep_quality", 1.0),
+                "pre_sleep_messages": pre_sleep_messages,
             }
             self.data_manager.update_session_data(
                 session_id, "sleep_state_data", sleep_data
@@ -380,7 +393,7 @@ class SleepModule:
                     "consecutive_messages": 0,
                     "wake_up_grumpy": False,
                     "last_wake_time": None,
-                    "pre_sleep_messages": [],  # 入睡前的消息记录
+                    "pre_sleep_messages": sleep_data.get("pre_sleep_messages", []),  # 恢复入睡前消息记录
                 }
                 # 计算困倦等级
                 self._update_tiredness_level(state)
@@ -621,8 +634,10 @@ class SleepModule:
 
         # 强制睡眠检查
         if tiredness >= self.force_sleep_threshold:
+            # 如果不在任何睡眠窗口，默认使用夜间睡眠
+            effective_sleep_type = window_type if window_type else "night"
             return self._enter_sleep(
-                session_id, window_type, dt, weather, vitality, melancholy, anxiety
+                session_id, effective_sleep_type, dt, weather, vitality, melancholy, anxiety
             )
 
         # 普通入睡尝试
@@ -677,9 +692,9 @@ class SleepModule:
             return False, ""
 
         try:
-            # 获取最近对话历史
+            # 获取最近对话历史（使用入睡前消息，而非睡眠期间的消息队列）
             state = self._get_session_state(session_id)
-            messages = state.get("message_queue", [])
+            messages = state.get("pre_sleep_messages", [])
 
             # 构建对话历史摘要
             history_summary = "无近期对话"
@@ -1240,7 +1255,12 @@ class SleepModule:
 
         # 更新状态
         state["sleep_state"] = SleepState.AWAKE
-        state["tiredness"] = max(10, state["tiredness"] - 50)  # 醒来降低困倦
+        # 根据是否被打断使用不同的困倦恢复量
+        if interrupted:
+            reduction = self.wake_tiredness_reduction_interrupted
+        else:
+            reduction = self.wake_tiredness_reduction
+        state["tiredness"] = max(10, state["tiredness"] - reduction)
         state["last_wake_time"] = dt
         state["nightmare_wake"] = False  # 重置噩梦标记
 
@@ -1491,13 +1511,28 @@ class SleepModule:
 
     def force_sleep(self, session_id: str, sleep_type: str = "night") -> bool:
         """强制进入睡眠"""
+        if self.is_sleeping(session_id):
+            return True  # 已经在睡眠中
         dt = datetime.now()
         state, msg = self._enter_sleep(session_id, sleep_type, dt)
         return state in [SleepState.SLEEPING, SleepState.NAPPING]
 
-    def force_wake(self, session_id: str) -> dict[str, Any]:
+    async def force_wake(self, session_id: str) -> dict[str, Any]:
         """强制唤醒"""
-        return self.wake_up(session_id, interrupted=True)
+        if not self.is_sleeping(session_id):
+            return {
+                "sleep_duration": 0,
+                "sleep_quality": 0,
+                "interrupted": True,
+                "grumpy": False,
+                "nightmare_wake": False,
+                "dream": None,
+                "has_dream": False,
+                "messages_count": 0,
+                "message_queue": [],
+                "message_summary": "",
+            }
+        return await self.wake_up(session_id, interrupted=True)
 
     def get_session_sleep_info(self, session_id: str) -> dict[str, Any]:
         """获取会话睡眠信息"""

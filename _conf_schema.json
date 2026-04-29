@@ -95,6 +95,12 @@
         "hint": "是否在系统提示词中注入时间信息",
         "default": true
     },
+    "enable_time_query_detection": {
+        "type": "bool",
+        "description": "检测用户询问时间并注入精确时间",
+        "hint": "当用户输入包含\"现在几点了\"等询问时间的关键词时，在用户消息前注入精确的当前时间",
+        "default": true
+    },
     "weather_module_provider": {
         "type": "string",
         "description": "天气模块 LLM 提供商",
@@ -218,8 +224,8 @@
     "sleep_config": {
         "type": "text",
         "description": "睡眠系统配置",
-        "hint": "配置睡眠窗口、失眠概率、睡眠时长等参数",
-        "default": "{\n    \"night_sleep_window\": {\"start\": \"22:00\", \"end\": \"06:00\"},\n    \"nap_window\": {\"start\": \"13:00\", \"end\": \"15:00\"},\n    \"nap_duration_minutes\": 30,\n    \"max_night_sleep_hours\": 9,\n    \"min_night_sleep_hours\": 3,\n    \"insomnia_probability\": 0.1,\n    \"insomnia_probability_high\": 0.02,\n    \"base_wake_probability\": 0.15,\n    \"morning_wake_start\": \"06:30\"\n}",
+        "hint": "配置睡眠窗口、失眠概率、睡眠时长、醒来困倦恢复量等参数",
+        "default": "{\n    \"night_sleep_window\": {\"start\": \"22:00\", \"end\": \"06:00\"},\n    \"nap_window\": {\"start\": \"13:00\", \"end\": \"15:00\"},\n    \"nap_duration_minutes\": 30,\n    \"max_night_sleep_hours\": 9,\n    \"min_night_sleep_hours\": 3,\n    \"insomnia_probability\": 0.1,\n    \"insomnia_probability_high\": 0.02,\n    \"base_wake_probability\": 0.15,\n    \"morning_wake_start\": \"06:30\",\n    \"wake_tiredness_reduction\": 50,\n    \"wake_tiredness_reduction_interrupted\": 20\n}",
         "editor_mode": true,
         "editor_language": "json"
     },

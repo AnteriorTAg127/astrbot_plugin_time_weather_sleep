@@ -3,6 +3,7 @@
 
 提供模糊时间感知功能，将精确时间转换为人类化的模糊描述。
 使用固定模板注入，不再依赖 LLM 生成描述。
+同时提供精确时间查询工具和用户时间询问检测。
 """
 
 from datetime import datetime
@@ -15,6 +16,17 @@ class TimeModule:
     # 星期映射
     WEEKDAY_MAP = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
 
+    # 用户询问时间的关键词列表
+    TIME_QUERY_KEYWORDS = [
+        "现在几点了", "几点了", "当前时间", "现在时间",
+        "现在是什么时间", "什么时候了", "几点钟", "现在几点",
+        "当前几点", "what time is it", "current time",
+        "现在几点钟", "现在什么时候", "告诉我时间",
+        "现在日期", "今天几号", "今天日期", "今天星期几",
+        "现在几点几分", "几点了现在", "请问几点", "问下时间",
+        "报时", "看下时间", "查下时间",
+    ]
+
     def __init__(self, config: dict[str, Any]):
         """
         初始化时间感知模块
@@ -26,6 +38,7 @@ class TimeModule:
         self.time_rounding = config.get("time_rounding_minutes", 30)
         self.enable_date = config.get("enable_date_in_prompt", True)
         self.enable_time = config.get("enable_time_in_prompt", True)
+        self.enable_time_query_detection = config.get("enable_time_query_detection", True)
         self.time_periods = config.get("time_periods", self._get_default_time_periods())
         self.templates = config.get("time_templates", self._get_default_templates())
 
@@ -338,6 +351,57 @@ class TimeModule:
         if dt is None:
             dt = datetime.now()
         return 12 <= dt.hour < 18
+
+    def get_accurate_time(self, dt: datetime | None = None) -> str:
+        """
+        获取精确的当前时间字符串（供 LLM Tool 调用）
+
+        Args:
+            dt: 日期时间对象，默认为当前时间
+
+        Returns:
+            精确时间字符串，格式：YYYY年MM月DD日 HH:MM:SS 星期X
+        """
+        if dt is None:
+            dt = datetime.now()
+        weekday = self.WEEKDAY_MAP[dt.weekday()]
+        return dt.strftime(f"%Y年%m月%d日 %H:%M:%S {weekday}")
+
+    def contains_time_query(self, text: str) -> bool:
+        """
+        检测文本中是否包含询问时间的意图
+
+        Args:
+            text: 用户输入的文本
+
+        Returns:
+            是否包含时间查询意图
+        """
+        if not self.enable_time_query_detection:
+            return False
+        if not text:
+            return False
+        text_lower = text.lower()
+        for keyword in self.TIME_QUERY_KEYWORDS:
+            if keyword.lower() in text_lower:
+                return True
+        return False
+
+    def get_time_injection_text(self, dt: datetime | None = None) -> str:
+        """
+        获取用于注入到用户消息前的时间文本
+
+        Args:
+            dt: 日期时间对象，默认为当前时间
+
+        Returns:
+            时间注入文本
+        """
+        if dt is None:
+            dt = datetime.now()
+        accurate = self.get_accurate_time(dt)
+        fuzzy = self.get_fuzzy_time(dt)
+        return f"[当前时间：{accurate}（{fuzzy['period']}，{fuzzy['time']}）]"
 
     def get_time_period_config(self) -> dict[str, dict[str, str]]:
         """

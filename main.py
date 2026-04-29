@@ -58,6 +58,9 @@ class TimeWeatherSleepPlugin(Star):
         self._sleep_reply_lock: dict[str, asyncio.Lock] = {}
         self._sleep_reply_pending: dict[str, bool] = {}
 
+        # 睡眠期间连续消息跟踪 (session_id -> (last_sender, last_message_time))
+        self._sleep_last_message_info: dict[str, tuple[str, datetime]] = {}
+
         # 初始化标志
         self._initialized = False
 
@@ -208,6 +211,24 @@ class TimeWeatherSleepPlugin(Star):
                 time_prompt = self.time_module.generate_prompt()
                 if time_prompt:
                     dynamic_prompts.append(time_prompt)
+
+                # 检测用户是否在询问时间，如果是则在用户消息前注入精确时间
+                message_str = event.message_str
+                if self.time_module.contains_time_query(message_str):
+                    time_injection = self.time_module.get_time_injection_text()
+                    if req.prompt:
+                        req.prompt = f"{time_injection}\n{req.prompt}"
+                    else:
+                        # 如果 prompt 为空，尝试修改 contexts 中最后一条 user 消息
+                        for i in range(len(req.contexts) - 1, -1, -1):
+                            ctx = req.contexts[i]
+                            if ctx.get("role") == "user":
+                                content = ctx.get("content", "")
+                                if isinstance(content, str):
+                                    req.contexts[i]["content"] = f"{time_injection}\n{content}"
+                                break
+                    if self.config_manager.debug_mode:
+                        logger.debug(f"检测到时间询问，已注入时间: {time_injection[:80]}...")
 
             # 季节提示词
             if self.weather_module:
@@ -400,9 +421,20 @@ class TimeWeatherSleepPlugin(Star):
             if self.weather_module:
                 current_weather = self.weather_module.get_current_weather(session_id)
 
+            # 判断是否为连续消息（同一发送者在30秒内的消息）
+            current_time = datetime.now()
+            sender = event.get_sender_name()
+            last_info = self._sleep_last_message_info.get(session_id)
+            is_consecutive = False
+            if last_info:
+                last_sender, last_time = last_info
+                if last_sender == sender and (current_time - last_time).total_seconds() < 30:
+                    is_consecutive = True
+            self._sleep_last_message_info[session_id] = (sender, current_time)
+
             # 检查是否应该醒来
             should_wake, reason = self.sleep_module.check_wake_up(
-                session_id, message_content, is_consecutive=False, weather=current_weather
+                session_id, message_content, is_consecutive=is_consecutive, weather=current_weather
             )
 
             if should_wake:
@@ -436,8 +468,6 @@ class TimeWeatherSleepPlugin(Star):
                 # 添加消息总结
                 if wake_info.get("message_summary"):
                     reply_parts.append(f"{wake_info['message_summary']}")
-                elif wake_info["messages_count"] > 0:
-                    reply_parts.append(f"你发了{wake_info['messages_count']}条消息...")
 
                 # 添加梦境回忆（只模糊记得最后一个梦）
                 dream = wake_info.get("dream")
@@ -545,6 +575,29 @@ class TimeWeatherSleepPlugin(Star):
             logger.error(f"更新困倦指数时配置错误: {e}")
         except Exception as e:
             logger.error(f"更新困倦指数时出错: {e}")
+
+    # ==================== LLM 工具 ====================
+
+    @filter.llm_tool(name="get_current_time")
+    async def get_current_time_tool(self, event: AstrMessageEvent) -> str:
+        """获取当前的精确时间。当模型在对话中需要知道准确时间时调用此工具。
+
+        Returns:
+            精确的当前时间字符串，包含日期、时间和星期。
+        """
+        if not self.time_module:
+            return "时间模块未启用，无法获取时间。"
+
+        try:
+            accurate_time = self.time_module.get_accurate_time()
+            fuzzy = self.time_module.get_fuzzy_time()
+            return (
+                f"当前精确时间：{accurate_time}\n"
+                f"当前时段：{fuzzy['period']}，大约{fuzzy['time']}"
+            )
+        except Exception as e:
+            logger.error(f"获取当前时间时出错: {e}")
+            return f"获取时间时出错: {e}"
 
     # ==================== 管理员命令 ====================
 
@@ -666,7 +719,7 @@ class TimeWeatherSleepPlugin(Star):
                     self.sleep_module.force_sleep(session_id)
                     yield event.plain_result("已进入睡眠状态")
                 elif value in ["关", "off", "0", "false"]:
-                    self.sleep_module.force_wake(session_id)
+                    await self.sleep_module.force_wake(session_id)
                     yield event.plain_result("已强制唤醒")
                 else:
                     yield event.plain_result("无效的值，请使用 开/关")
