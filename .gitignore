@@ -211,3 +211,18 @@ __marimo__/
 
 # 技术方案文档（开发内部文档，不参与版本控制）
 技术方案.md
+
+
+# CodeGraph 索引（本地构建缓存，不提交）
+.codegraph/
+
+# 插件运行数据库
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Claude Code 项目级指令（不提交）
+CLAUDE.md
+
+/开发

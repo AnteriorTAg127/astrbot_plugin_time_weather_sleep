@@ -607,6 +607,23 @@ class ConfigManager:
         """获取睡眠模块 LLM 提供商"""
         return self._config.get("sleep_module_provider", "")
 
+    # ==================== 注入周期配置 ====================
+
+    @property
+    def injection_force_refresh_messages(self) -> int:
+        """L1状态块强制刷新的消息间隔（0=关闭）"""
+        return self._config.get("injection_force_refresh_messages", 0)
+
+    @property
+    def injection_force_refresh_minutes(self) -> int:
+        """L1状态块强制刷新的时间间隔，单位分钟（0=关闭）"""
+        return self._config.get("injection_force_refresh_minutes", 0)
+
+    @property
+    def injection_include_time_in_l1(self) -> bool:
+        """是否将当前时段纳入L1状态块签名"""
+        return self._config.get("injection_include_time_in_l1", True)
+
     # ==================== 管理员命令配置 ====================
 
     @property
