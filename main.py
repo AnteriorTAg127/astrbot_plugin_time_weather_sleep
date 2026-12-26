@@ -8,7 +8,7 @@ import asyncio
 import re
 from datetime import datetime
 
-from astrbot.api import logger
+from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import Plain
 from astrbot.api.provider import LLMResponse, ProviderRequest
@@ -34,18 +34,20 @@ from .utils.rate_limiter import RateLimiter
 class TimeWeatherSleepPlugin(Star):
     """时间天气睡眠感知插件主类"""
 
-    def __init__(self, context: Context):
+    def __init__(self, context: Context, config: AstrBotConfig | None = None):
         """
         初始化插件
 
         Args:
             context: AstrBot 上下文
+            config: AstrBot 注入的插件配置（缺省时回退到 context.get_config()）
         """
         super().__init__(context)
 
         # 获取配置
-        config = context.get_config()
-        self.config_manager = ConfigManager(config)
+        self.config_manager = ConfigManager(
+            config if config is not None else context.get_config()
+        )
 
         # 初始化数据管理器
         self.data_dir = str(StarTools.get_data_dir("astrbot_plugin_time_weather_sleep"))
@@ -148,9 +150,9 @@ class TimeWeatherSleepPlugin(Star):
         """
         return event.get_sender_id()
 
-    def _get_personality_id(self, event: AstrMessageEvent) -> str | None:
+    async def _get_personality_id(self, event: AstrMessageEvent) -> str | None:
         """
-        获取当前人格ID
+        获取当前会话生效的人格ID（v4.30.5 核心写入 _trace_persona_id）
 
         Args:
             event: 消息事件
@@ -158,16 +160,50 @@ class TimeWeatherSleepPlugin(Star):
         Returns:
             人格ID或None
         """
-        # 从上下文中获取人格信息
         try:
-            # 尝试从上下文中获取当前人格
-            if hasattr(event, "extra") and event.extra:
-                return event.extra.get("personality_id")
+            personality_id = event.get_extra("_trace_persona_id")
+            if personality_id:
+                return personality_id
         except (AttributeError, TypeError):
             pass
-        return None
 
-    def _should_process(self, event: AstrMessageEvent) -> bool:
+        # 请求尚未经过 apply_persona（如 on_waiting_llm_request 阶段）时，
+        # 按会话有效配置解析当前人格，与核心 persona.py 保持一致。
+        persona_manager = getattr(self.context, "persona_manager", None)
+        if persona_manager is None:
+            return None
+        try:
+            persona_id, _, _ = await persona_manager.resolve_selected_persona(
+                umo=event.unified_msg_origin,
+                platform_name=event.get_platform_name(),
+            )
+            return persona_id
+        except Exception as e:
+            logger.debug(f"解析当前人格ID失败: {e}")
+            return None
+
+    async def _get_personality_description(self, event: AstrMessageEvent) -> str:
+        """
+        获取当前人格的角色设定（persona["prompt"]），用于失眠判断与梦境生成
+
+        Args:
+            event: 消息事件
+
+        Returns:
+            人格设定文本，未找到时返回空字符串
+        """
+        persona_manager = getattr(self.context, "persona_manager", None)
+        if persona_manager is None:
+            return ""
+        try:
+            personality_id = await self._get_personality_id(event)
+            persona = persona_manager.get_persona_v3_by_id(personality_id)
+            return (persona or {}).get("prompt") or ""
+        except (AttributeError, TypeError, KeyError) as e:
+            logger.debug(f"获取角色设定失败: {e}")
+            return ""
+
+    async def _should_process(self, event: AstrMessageEvent) -> bool:
         """
         检查是否应该处理该消息
 
@@ -184,7 +220,7 @@ class TimeWeatherSleepPlugin(Star):
             return False
 
         session_id = self._get_session_id(event)
-        personality_id = self._get_personality_id(event)
+        personality_id = await self._get_personality_id(event)
 
         # 检查人格过滤
         if not self.config_manager.is_personality_allowed(personality_id):
@@ -400,7 +436,7 @@ class TimeWeatherSleepPlugin(Star):
             marker_close: 闭标记
         """
         req.extra_user_content_parts.append(
-            TextPart(text=f"{marker_open}\n{text}\n{marker_close}")
+            TextPart(text=f"{marker_open}\n{text}\n{marker_close}").mark_as_temp()
         )
 
     @filter.on_llm_request()
@@ -409,13 +445,14 @@ class TimeWeatherSleepPlugin(Star):
         在LLM请求前注入分层感知上下文
 
         L1 持久状态块(<<<TWS_STATE>>>): 变更驱动注入，持久化。
-        L2 状态名标签(<<<TWS_TAG>>>): 每轮注入，on_agent_done 里剥离。
+        L2 状态名标签(<<<TWS_TAG>>>): 每轮注入，标记临时不持久化，
+        on_agent_done 兜底剥离旧历史中的标记。
 
         Args:
             event: 消息事件
             req: LLM请求对象
         """
-        if not self._should_process(event):
+        if not await self._should_process(event):
             return
 
         session_id = self._get_session_id(event)
@@ -493,7 +530,7 @@ class TimeWeatherSleepPlugin(Star):
         Args:
             event: 消息事件
         """
-        if not self._should_process(event):
+        if not await self._should_process(event):
             return
 
         session_id = self._get_session_id(event)
@@ -553,12 +590,7 @@ class TimeWeatherSleepPlugin(Star):
                 # 检查是否需要尝试入睡（困倦>=100才进入睡眠）
                 if tiredness >= self.sleep_module.sleep_threshold:
                     # 获取角色设定用于失眠判断
-                    personality = ""
-                    try:
-                        if hasattr(event, "extra") and event.extra:
-                            personality = event.extra.get("personality_description", "")
-                    except (AttributeError, TypeError):
-                        pass
+                    personality = await self._get_personality_description(event)
 
                     # 传入额外参数用于睡眠质量计算和失眠判断
                     sleep_state, msg = await self.sleep_module.try_sleep(
@@ -648,12 +680,7 @@ class TimeWeatherSleepPlugin(Star):
 
             if should_wake:
                 # 获取角色设定用于梦境生成
-                personality = ""
-                try:
-                    if hasattr(event, "extra") and event.extra:
-                        personality = event.extra.get("personality_description", "")
-                except (AttributeError, TypeError):
-                    pass
+                personality = await self._get_personality_description(event)
 
                 # 醒来流程（异步，包含梦境生成）
                 wake_info = await self.sleep_module.wake_up(
@@ -741,7 +768,7 @@ class TimeWeatherSleepPlugin(Star):
             event: 消息事件
             resp: LLM响应对象
         """
-        if not self._should_process(event):
+        if not await self._should_process(event):
             return
 
         session_id = self._get_session_id(event)
@@ -793,7 +820,7 @@ class TimeWeatherSleepPlugin(Star):
         self,
         event: AstrMessageEvent,
         run_context: ContextWrapper[AstrAgentContext],
-        response: LLMResponse,
+        response: LLMResponse | None,
     ):
         """
         在 Agent 完成后剥离 L2 状态名标签块(<<<TWS_TAG>>>)

@@ -4,8 +4,8 @@ desc: 为Bot提供拟人化的时间感知、虚拟天气系统和睡眠困倦�
 version: v1.1.0
 author: AnteriorTAg127
 repo: https://github.com/AnteriorTAg127/astrbot_plugin_time_weather_sleep
-astrbot_min_version: v4.23.0
-supported_platforms:
+astrbot_version: ">=4.23.0"
+support_platforms:
   - aiocqhttp
   - telegram
   - lark

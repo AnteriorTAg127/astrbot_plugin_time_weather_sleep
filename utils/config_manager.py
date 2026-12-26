@@ -5,11 +5,9 @@
 """
 
 import json
-import os
 from typing import Any
 
 from astrbot.api import logger
-from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 
 class ConfigManager:
@@ -23,33 +21,6 @@ class ConfigManager:
             config: 从 AstrBot 加载的配置字典
         """
         self._config = config
-        self._load_config_from_file()
-
-    def _load_config_from_file(self):
-        """从配置文件加载缺失的配置项"""
-        try:
-            config_path = os.path.join(
-                get_astrbot_data_path(),
-                "config",
-                "astrbot_plugin_time_weather_sleep_config.json",
-            )
-            if os.path.exists(config_path):
-                with open(config_path, encoding="utf-8-sig") as f:
-                    file_config = json.load(f)
-
-                for key, value in file_config.items():
-                    self._config[key] = value
-                    logger.debug(f"从配置文件加载配置项: {key} = {value}")
-
-                # 调试：记录 time_config 加载情况
-                if "time_config" in file_config:
-                    logger.info("[ConfigLoad] 从文件加载 time_config 成功")
-
-                # 调试：记录 weather_config 加载情况
-                if "weather_config" in file_config:
-                    logger.info("[ConfigLoad] 从文件加载 weather_config 成功")
-        except Exception as e:
-            logger.warning(f"从配置文件加载配置时出错: {e}")
 
     # ==================== 全局设置 ====================
 

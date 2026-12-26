@@ -10,6 +10,7 @@ from enum import Enum
 from typing import Any
 
 from astrbot.api import logger
+from astrbot.core.platform.astr_message_event import current_message_event
 
 
 class NightmareConfig:
@@ -734,7 +735,13 @@ class SleepModule:
             # 获取LLM提供商
             provider_id = self.llm_provider
             if not provider_id:
-                default_provider = self.context.get_using_provider()
+                event = current_message_event.get()
+                umo = (
+                    event.unified_msg_origin
+                    if event is not None and event._execution_active
+                    else session_id
+                )
+                default_provider = await self.context.get_using_provider_async(umo=umo)
                 if default_provider:
                     provider_id = default_provider.meta().id
 
@@ -1346,7 +1353,13 @@ class SleepModule:
             # 获取LLM提供商
             provider_id = self.llm_provider
             if not provider_id:
-                default_provider = self.context.get_using_provider()
+                event = current_message_event.get()
+                umo = (
+                    event.unified_msg_origin
+                    if event is not None and event._execution_active
+                    else session_id
+                )
+                default_provider = await self.context.get_using_provider_async(umo=umo)
                 if default_provider:
                     provider_id = default_provider.meta().id
 
@@ -1465,7 +1478,13 @@ class SleepModule:
             # 获取LLM提供商
             provider_id = self.llm_provider
             if not provider_id:
-                default_provider = self.context.get_using_provider()
+                event = current_message_event.get()
+                umo = (
+                    event.unified_msg_origin
+                    if event is not None and event._execution_active
+                    else session_id
+                )
+                default_provider = await self.context.get_using_provider_async(umo=umo)
                 if default_provider:
                     provider_id = default_provider.meta().id
 

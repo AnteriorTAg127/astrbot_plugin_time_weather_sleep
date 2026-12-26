@@ -39,16 +39,14 @@
     "whitelist_personalities": {
         "type": "list",
         "description": "人格白名单",
-        "hint": "仅对这些人格启用插件（当过滤模式为 whitelist 时生效）",
-        "default": [],
-        "_special": "select_personas"
+        "hint": "仅对这些人格启用插件（当过滤模式为 whitelist 时生效），填写 v4.30.5 人格 ID",
+        "default": []
     },
     "blacklist_personalities": {
         "type": "list",
         "description": "人格黑名单",
-        "hint": "不对这些人格启用插件（当过滤模式为 blacklist 时生效）",
-        "default": [],
-        "_special": "select_personas"
+        "hint": "不对这些人格启用插件（当过滤模式为 blacklist 时生效），填写 v4.30.5 人格 ID",
+        "default": []
     },
     "session_filter_mode": {
         "type": "string",
