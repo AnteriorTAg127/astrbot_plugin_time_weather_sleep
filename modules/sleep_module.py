@@ -13,6 +13,42 @@ from astrbot.api import logger
 from astrbot.core.platform.astr_message_event import current_message_event
 
 
+def parse_optional_datetime(value: Any) -> datetime | None:
+    """
+    Parse a persisted ISO datetime string into a naive datetime.
+
+    Args:
+        value: datetime instance, ISO 8601 string, or None.
+
+    Returns:
+        Naive datetime in local time, or None when absent or invalid.
+    """
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None) if value.tzinfo else value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=None) if parsed.tzinfo else parsed
+
+
+def _datetime_to_iso(value: Any) -> str | None:
+    """Serialize a datetime to ISO 8601 for JSON persistence."""
+    return value.isoformat() if isinstance(value, datetime) else None
+
+
+def state_is_sleeping(sleep_state: Any) -> bool:
+    """Return whether a persisted sleep_state value represents active sleep."""
+    return sleep_state in (
+        SleepState.SLEEPING,
+        SleepState.NAPPING,
+        "sleeping",
+        "napping",
+    )
+
+
 class NightmareConfig:
     """噩梦配置"""
 
@@ -295,12 +331,21 @@ class SleepModule:
                         "sleep_state": SleepState(
                             sleep_data.get("sleep_state", "awake")
                         ),
-                        "sleep_start_time": None,  # 不恢复时间相关状态（运行时状态）
-                        "planned_wake_time": None,
+                        "sleep_start_time": parse_optional_datetime(
+                            sleep_data.get("sleep_start_time")
+                        ),
+                        "planned_wake_time": parse_optional_datetime(
+                            sleep_data.get("planned_wake_time")
+                        ),
                         "sleep_quality": sleep_data.get("sleep_quality", 1.0),
                         "message_queue": [],
                         "dreams": [],
-                        "sleep_stage_timeline": [],
+                        "sleep_stage_timeline": (
+                            sleep_data.get("sleep_stage_timeline")
+                            if state_is_sleeping(sleep_data.get("sleep_state", "awake"))
+                            and sleep_data.get("sleep_stage_timeline")
+                            else []
+                        ),
                         "consecutive_messages": 0,
                         "wake_up_grumpy": False,
                         "last_wake_time": None,
@@ -334,6 +379,16 @@ class SleepModule:
                 "sleep_quality": state.get("sleep_quality", 1.0),
                 "pre_sleep_messages": pre_sleep_messages,
             }
+            if state.get("sleep_state") in [SleepState.SLEEPING, SleepState.NAPPING]:
+                sleep_data["sleep_start_time"] = _datetime_to_iso(
+                    state.get("sleep_start_time")
+                )
+                sleep_data["planned_wake_time"] = _datetime_to_iso(
+                    state.get("planned_wake_time")
+                )
+                sleep_data["sleep_stage_timeline"] = state.get(
+                    "sleep_stage_timeline", []
+                )
             self.data_manager.update_session_data(
                 session_id, "sleep_state_data", sleep_data
             )
@@ -389,12 +444,21 @@ class SleepModule:
                 state = {
                     "tiredness": sleep_data.get("tiredness", self.initial_tiredness),
                     "sleep_state": SleepState(sleep_data.get("sleep_state", "awake")),
-                    "sleep_start_time": None,
-                    "planned_wake_time": None,
+                    "sleep_start_time": parse_optional_datetime(
+                        sleep_data.get("sleep_start_time")
+                    ),
+                    "planned_wake_time": parse_optional_datetime(
+                        sleep_data.get("planned_wake_time")
+                    ),
                     "sleep_quality": sleep_data.get("sleep_quality", 1.0),
                     "message_queue": [],
                     "dreams": [],
-                    "sleep_stage_timeline": [],
+                    "sleep_stage_timeline": (
+                        sleep_data.get("sleep_stage_timeline")
+                        if state_is_sleeping(sleep_data.get("sleep_state", "awake"))
+                        and sleep_data.get("sleep_stage_timeline")
+                        else []
+                    ),
                     "consecutive_messages": 0,
                     "wake_up_grumpy": False,
                     "last_wake_time": None,

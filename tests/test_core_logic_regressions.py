@@ -1,4 +1,4 @@
-"""Regression tests for H1 WebChat persona prompt and H2 pre-sleep buffer."""
+"""Regression tests for WebChat persona, pre-sleep buffer, and state persistence."""
 
 import asyncio
 import sys
@@ -16,7 +16,10 @@ if str(HOST_ROOT) not in sys.path:
 from astrbot.core.astr_agent_runtime.main_agent.persona import (  # noqa: E402
     CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT,
 )
+from astrbot.core.agent.message import TextPart  # noqa: E402
+from astrbot.core.db.conversation import persistent_messages  # noqa: E402
 from astrbot.core.platform.astr_message_event import AstrMessageEvent  # noqa: E402
+from astrbot.core.provider.entities import ProviderRequest  # noqa: E402
 
 from data.plugins.astrbot_plugin_time_weather_sleep.main import (  # noqa: E402
     TimeWeatherSleepPlugin,
@@ -24,6 +27,9 @@ from data.plugins.astrbot_plugin_time_weather_sleep.main import (  # noqa: E402
 from data.plugins.astrbot_plugin_time_weather_sleep.modules.sleep_module import (  # noqa: E402
     SleepModule,
     SleepState,
+)
+from data.plugins.astrbot_plugin_time_weather_sleep.utils.data_manager import (  # noqa: E402
+    DataManager,
 )
 
 
@@ -37,6 +43,7 @@ class FakeEvent:
         self._extras = dict(extras or {})
         self.sent = []
         self.stopped = False
+        self.trace = MagicMock()
 
     def get_extra(self, key, default=None):
         return self._extras.get(key, default)
@@ -61,6 +68,22 @@ class FakeEvent:
 
     async def send(self, chain):
         self.sent.append(chain)
+
+
+class FakeDataManager:
+    """In-memory DataManager stand-in for persistence tests."""
+
+    def __init__(self, sessions=None):
+        self.sessions = sessions or {}
+
+    def get_all_session_ids(self):
+        return list(self.sessions)
+
+    def get_session_data(self, session_id):
+        return self.sessions.get(session_id, {})
+
+    def update_session_data(self, session_id, key, value):
+        self.sessions.setdefault(session_id, {})[key] = value
 
 
 def make_plugin(monkeypatch, *, persona_manager=None, sleep_module=None):
@@ -238,3 +261,142 @@ async def test_sleep_messages_do_not_contaminate_pre_sleep_buffer(monkeypatch):
     state = sleep._get_session_state(session_id)
     assert [m["content"] for m in state["pre_sleep_messages"]] == ["before sleep"]
     assert [m["content"] for m in state["message_queue"]] == ["are you awake?"]
+
+
+@pytest.mark.asyncio
+async def test_l1_state_block_persists_once_while_l2_stays_temp(monkeypatch):
+    """L1: TWS_STATE survives host history sanitization; TWS_TAG stays temporary."""
+    plugin = make_plugin(monkeypatch)
+    plugin.weather_module = MagicMock()
+    plugin.weather_module.get_current_season.return_value = "winter"
+    plugin.weather_module.get_current_weather.return_value = "晴"
+    plugin.weather_module.generate_season_prompt.return_value = "Season: winter"
+    plugin.weather_module.generate_weather_prompt_with_style = AsyncMock(
+        return_value="Weather: sunny"
+    )
+    plugin.sleep_module = SleepModule({}, data_manager=None, context=None)
+    plugin.config_manager._config.update(
+        {
+            "injection_include_time_in_l1": False,
+            "injection_force_refresh_messages": 0,
+            "injection_force_refresh_minutes": 0,
+        }
+    )
+
+    event = FakeEvent("webchat:alice", "hello")
+    req = ProviderRequest(prompt="hello", contexts=[])
+    await plugin.on_llm_request(event, req)
+
+    parts = req.extra_user_content_parts
+    assert len(parts) == 2
+    l1, l2 = parts
+    assert "<<<TWS_STATE>>>" in l1.text
+    assert "<<<TWS_TAG>>>" in l2.text
+    assert l1._no_save is False
+    assert l2._no_save is True
+
+    dumped = [p.model_dump_for_context() for p in parts]
+    sanitized = persistent_messages([{"role": "user", "content": dumped}])
+    assert len(sanitized) == 1
+    assert "<<<TWS_STATE>>>" in sanitized[0]["content"][0]["text"]
+    assert all("<<<TWS_TAG>>>" not in p["text"] for p in sanitized[0]["content"])
+
+    # Second turn sees L1 in req.contexts and does not re-inject it.
+    req2 = ProviderRequest(prompt="again", contexts=sanitized)
+    await plugin.on_llm_request(event, req2)
+    injected = [p for p in req2.extra_user_content_parts if "<<<TWS_STATE>>>" in p.text]
+    assert injected == []
+
+
+@pytest.mark.asyncio
+async def test_sleep_restart_roundtrip_preserves_timeline_and_legacy_recovery(
+    monkeypatch, tmp_path
+):
+    """L2 new saves survive reload; legacy saves without start time are recovered."""
+    monkeypatch.setattr(
+        "data.plugins.astrbot_plugin_time_weather_sleep.main.StarTools.get_data_dir",
+        lambda _name: tmp_path,
+    )
+    dm = DataManager(str(tmp_path))
+    sleep = SleepModule({}, data_manager=dm, context=None)
+    session_id = "webchat:alice"
+    sleep.force_sleep(session_id)
+    original = sleep._get_session_state(session_id)
+    assert original["sleep_start_time"] is not None
+    assert original["planned_wake_time"] is not None
+    assert original["sleep_stage_timeline"]
+
+    reloaded = SleepModule({}, data_manager=dm, context=None)
+    restored = reloaded._get_session_state(session_id)
+    assert restored["sleep_start_time"] == original["sleep_start_time"]
+    assert restored["planned_wake_time"] == original["planned_wake_time"]
+    assert restored["sleep_stage_timeline"] == original["sleep_stage_timeline"]
+    assert reloaded.get_current_sleep_stage(session_id) is not None
+    assert reloaded.check_wake_up(session_id, "hello")[1] != "睡眠阶段异常"
+
+    # Legacy persisted data: sleeping=True but no timing fields at all.
+    legacy = FakeDataManager(
+        {session_id: {"sleep_state_data": {"tiredness": 100, "sleep_state": "sleeping"}}}
+    )
+    legacy_sleep = SleepModule({}, data_manager=legacy, context=None)
+    plugin = make_plugin(monkeypatch, sleep_module=legacy_sleep)
+    state = legacy_sleep._get_session_state(session_id)
+    assert state["sleep_start_time"] is None
+
+    event = FakeEvent(session_id, "hello")
+    plugin._get_personality_description = AsyncMock(return_value="")
+    # initialize() constructs SleepModule from plugin.data_manager and detects
+    # restored sleeping sessions lacking timing fields.
+    plugin.data_manager = legacy
+    await plugin.initialize()
+    assert session_id in plugin._restored_sleep_sessions
+    restored_sleep = plugin.sleep_module
+    restored_sleep.check_wake_up = MagicMock(return_value=(False, "继续睡眠"))
+    await plugin.on_waiting_llm_request(event)
+    recovered = restored_sleep._get_session_state(session_id)
+    assert recovered["sleep_start_time"] is not None
+    assert recovered["planned_wake_time"] is not None
+    assert recovered["sleep_stage_timeline"]
+    assert restored_sleep.check_wake_up(session_id, "hello")[1] != "睡眠阶段异常"
+
+
+@pytest.mark.asyncio
+async def test_waiting_llm_request_stops_event_during_sleep(monkeypatch):
+    """L3: stop_event() in on_waiting_llm_request prevents prepare_agent_input."""
+    from astrbot.core.pipeline.context_utils import call_event_hook
+    from astrbot.core.star.star_handler import EventType
+
+    sleep = SleepModule({}, data_manager=None, context=None)
+    plugin = make_plugin(monkeypatch, sleep_module=sleep)
+    sleep.force_sleep("webchat:alice")
+    event = FakeEvent("webchat:alice", "hello")
+    plugin._restored_sleep_sessions = {"webchat:alice"}
+    plugin._recover_restored_sleep_session("webchat:alice")
+    sleep.check_wake_up = MagicMock(return_value=(False, "继续睡眠"))
+    plugin._get_personality_description = AsyncMock(return_value="")
+
+    # Verify host hook dispatch returns stopped when a sleeping handler calls stop_event().
+    from astrbot.core.star.star_handler import star_handlers_registry
+
+    original = star_handlers_registry.get_handlers_by_event_type
+
+    def injected_handlers(hook_type, **kwargs):
+        if hook_type == EventType.OnWaitingLLMRequestEvent:
+            return [
+                types.SimpleNamespace(
+                    handler=plugin.on_waiting_llm_request,
+                    handler_module_path="test_module",
+                    handler_name="on_waiting_llm_request",
+                    handler_full_name="test_module.on_waiting_llm_request",
+                    event_type=hook_type,
+                )
+            ]
+        return original(hook_type, **kwargs)
+
+    event.plugins_name = "astrbot_plugin_time_weather_sleep"
+    monkeypatch.setattr(
+        star_handlers_registry, "get_handlers_by_event_type", injected_handlers
+    )
+    stopped_by_hook = await call_event_hook(event, EventType.OnWaitingLLMRequestEvent)
+    assert stopped_by_hook is True
+    assert event.is_stopped() is True

@@ -69,6 +69,10 @@ class TimeWeatherSleepPlugin(Star):
         # 睡眠期间连续消息跟踪 (session_id -> (last_sender, last_message_time))
         self._sleep_last_message_info: dict[str, tuple[str, datetime]] = {}
 
+        # Sleep sessions restored from disk need one recovery pass to rebuild
+        # their runtime stage timeline when sleep_start_time was not persisted.
+        self._restored_sleep_sessions: set[str] = set()
+
         # Bounded pre-sleep conversation buffer (session_id -> list of message dicts).
         # Collected while awake by on_waiting_llm_request so insomnia checks and
         # today's event summary use the actual conversation preceding sleep.
@@ -129,6 +133,17 @@ class TimeWeatherSleepPlugin(Star):
                 logger.debug("睡眠困倦模块已初始化")
 
             self._initialized = True
+            if self.sleep_module:
+                restored = {
+                    session_id
+                    for session_id in self.sleep_module._session_states
+                    if self.sleep_module.is_sleeping(session_id)
+                    and self.sleep_module._session_states[session_id].get(
+                        "sleep_start_time"
+                    )
+                    is None
+                }
+                self._restored_sleep_sessions.update(restored)
             logger.info("时间天气睡眠感知插件初始化完成")
 
         except (ValueError, KeyError, TypeError) as e:
@@ -448,7 +463,12 @@ class TimeWeatherSleepPlugin(Star):
         return "\n".join(parts)
 
     def _inject_block(
-        self, req: ProviderRequest, text: str, marker_open: str, marker_close: str
+        self,
+        req: ProviderRequest,
+        text: str,
+        marker_open: str,
+        marker_close: str,
+        persistent: bool = False,
     ):
         """
         将标记块注入到 req.extra_user_content_parts
@@ -458,10 +478,12 @@ class TimeWeatherSleepPlugin(Star):
             text: 块内容文本
             marker_open: 开标记
             marker_close: 闭标记
+            persistent: When True, keep the block in conversation history
         """
-        req.extra_user_content_parts.append(
-            TextPart(text=f"{marker_open}\n{text}\n{marker_close}").mark_as_temp()
-        )
+        part = TextPart(text=f"{marker_open}\n{text}\n{marker_close}")
+        if not persistent:
+            part.mark_as_temp()
+        req.extra_user_content_parts.append(part)
 
     def _record_pre_sleep_message(
         self, session_id: str, message_content: str, sender: str
@@ -508,6 +530,54 @@ class TimeWeatherSleepPlugin(Star):
         """
         return self._pre_sleep_buffers.pop(session_id, [])
 
+    def _recover_restored_sleep_session(self, session_id: str):
+        """
+        Rebuild sleep timing for a session restored from disk without a start time.
+
+        Old persisted sleep_state_data omits sleep_start_time, planned_wake_time,
+        and sleep_stage_timeline. Regenerate them from the current clock so the
+        sleep stage machine does not force an immediate wake on the next message.
+
+        Args:
+            session_id: Unified message origin of the restored sleeping session.
+        """
+        if session_id not in self._restored_sleep_sessions:
+            return
+        self._restored_sleep_sessions.discard(session_id)
+        if not self.sleep_module or not self.sleep_module.is_sleeping(session_id):
+            return
+
+        state = self.sleep_module._get_session_state(session_id)
+        if state.get("sleep_start_time") is not None:
+            return
+
+        now = datetime.now()
+        sleep_type = "nap" if state["sleep_state"] == SleepState.NAPPING else "night"
+        quality = state.get("sleep_quality", 1.0) or 1.0
+        duration = (
+            self.sleep_module.nap_duration
+            if sleep_type == "nap"
+            else max(
+                self.sleep_module.min_night_sleep * 60,
+                min(
+                    self.sleep_module.max_night_sleep * 60,
+                    int(8 * 60 * quality),
+                ),
+            )
+        )
+        state["sleep_start_time"] = now
+        state["planned_wake_time"] = now + timedelta(minutes=duration)
+        state["sleep_stage_timeline"] = self.sleep_module._generate_sleep_timeline(
+            duration, sleep_type
+        )
+        state["message_queue"] = []
+        state["dreams"] = []
+        self.sleep_module._save_session_state(session_id, state)
+        logger.info(
+            f"Recovered runtime sleep timing for session {session_id} "
+            f"after restart (duration={duration}min)"
+        )
+
     @filter.on_llm_request()
     async def on_llm_request(self, event: AstrMessageEvent, req: ProviderRequest):
         """
@@ -529,6 +599,7 @@ class TimeWeatherSleepPlugin(Star):
         try:
             # 检查睡眠状态
             if self.sleep_module and self.sleep_module.is_sleeping(session_id):
+                self._recover_restored_sleep_session(session_id)
                 # 睡眠期间终止事件传播，阻止LLM请求
                 event.stop_event()
                 return
@@ -563,7 +634,11 @@ class TimeWeatherSleepPlugin(Star):
                     l1_text = await self._build_l1_block(session_id)
                     if l1_text:
                         self._inject_block(
-                            req, l1_text, "<<<TWS_STATE>>>", "<<</TWS_STATE>>>"
+                            req,
+                            l1_text,
+                            "<<<TWS_STATE>>>",
+                            "<<</TWS_STATE>>>",
+                            persistent=True,
                         )
                         if self.config_manager.debug_mode:
                             logger.debug(f"已注入 L1 状态块: {l1_text[:100]}...")
@@ -606,6 +681,9 @@ class TimeWeatherSleepPlugin(Star):
         try:
             # 检查睡眠状态
             if self.sleep_module and self.sleep_module.is_sleeping(session_id):
+                self._recover_restored_sleep_session(session_id)
+                # Stop event propagation before prepare_agent_input runs.
+                event.stop_event()
                 # 睡眠期间的消息处理
                 await self._handle_sleep_message(event, session_id, message_content)
                 return
