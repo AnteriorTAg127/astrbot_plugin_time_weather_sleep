@@ -8,12 +8,34 @@
 import asyncio
 import json
 import os
-from datetime import datetime
+import shutil
+import tempfile
+from datetime import UTC, datetime
+from enum import Enum
 from typing import Any
 
 from astrbot.api import logger
 
 from .rate_limiter import Debouncer
+
+
+def _json_default(value: Any) -> Any:
+    """Serialize datetime and Enum values that appear in persisted plugin state.
+
+    Args:
+        value: Object encountered by ``json.dump`` that is not JSON-native.
+
+    Returns:
+        A JSON-native representation.
+
+    Raises:
+        TypeError: The object has no supported serialization.
+    """
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, Enum):
+        return value.value
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
 class DataManager:
@@ -57,39 +79,59 @@ class DataManager:
         except Exception as e:
             logger.error(f"创建数据目录时发生未知错误: {e}")
 
+    def _new_data(self) -> dict[str, Any]:
+        """Build an empty data structure with creation metadata."""
+        return {
+            "sessions": {},
+            "metadata": {"created_at": datetime.now().isoformat()},
+        }
+
+    def _backup_corrupt_file(self) -> str | None:
+        """Move a corrupt data file aside so its bytes remain recoverable.
+
+        Returns:
+            Path of the backup, or None when no backup could be created.
+        """
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        backup_path = f"{self.data_file}.corrupt.{stamp}"
+        try:
+            os.replace(self.data_file, backup_path)
+            return backup_path
+        except OSError as e:
+            logger.error(f"备份损坏的数据文件失败: {e}")
+            try:
+                shutil.copy2(self.data_file, backup_path)
+                return backup_path
+            except OSError as copy_err:
+                logger.error(f"复制损坏的数据文件也失败: {copy_err}")
+                return None
+
     def _load_data(self):
         """从文件加载数据"""
         try:
             if os.path.exists(self.data_file):
                 with open(self.data_file, encoding="utf-8") as f:
-                    self._data = json.load(f)
+                    loaded = json.load(f)
+                if not isinstance(loaded, dict):
+                    raise ValueError("数据文件根节点不是对象")
+                self._data = loaded
                 logger.info(f"已从 {self.data_file} 加载数据")
             else:
-                self._data = {
-                    "sessions": {},
-                    "metadata": {"created_at": datetime.now().isoformat()},
-                }
+                self._data = self._new_data()
                 logger.info("数据文件不存在，创建新数据")
                 self._save_data_sync()
-        except json.JSONDecodeError as e:
-            logger.error(f"解析数据文件时出错: {e}，将创建新数据")
-            self._data = {
-                "sessions": {},
-                "metadata": {"created_at": datetime.now().isoformat()},
-            }
-            self._save_data_sync()
+        except (json.JSONDecodeError, ValueError) as e:
+            backup_path = self._backup_corrupt_file()
+            logger.error(
+                f"解析数据文件时出错: {e}，已备份到 {backup_path}，将创建新数据"
+            )
+            self._data = self._new_data()
         except OSError as e:
             logger.error(f"加载数据时出错: {e}")
-            self._data = {
-                "sessions": {},
-                "metadata": {"created_at": datetime.now().isoformat()},
-            }
+            self._data = self._new_data()
         except Exception as e:
             logger.error(f"加载数据时发生未知错误: {e}")
-            self._data = {
-                "sessions": {},
-                "metadata": {"created_at": datetime.now().isoformat()},
-            }
+            self._data = self._new_data()
 
     def _save_data_sync(self):
         """同步保存数据到文件（内部使用）"""
@@ -99,8 +141,30 @@ class DataManager:
                 self._data["metadata"] = {}
             self._data["metadata"]["updated_at"] = datetime.now().isoformat()
 
-            with open(self.data_file, "w", encoding="utf-8") as f:
-                json.dump(self._data, f, ensure_ascii=False, indent=2)
+            payload = json.dumps(
+                self._data,
+                ensure_ascii=False,
+                indent=2,
+                default=_json_default,
+            )
+            # Write to a temporary file in the same directory and replace
+            # atomically so serialization or I/O errors never truncate the
+            # existing data file.
+            fd, tmp_path = tempfile.mkstemp(
+                prefix=f".{self.DATA_FILE}.", suffix=".tmp", dir=self.data_dir
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, self.data_file)
+            except BaseException:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+                raise
             self._pending_save = False
             logger.debug(f"数据已保存到 {self.data_file}")
         except OSError as e:
@@ -142,7 +206,11 @@ class DataManager:
             self._save_data_sync()
         else:
             self._pending_save = True
-            await self._save_debouncer.call(self._save_data_sync)
+
+            async def _debounced_save() -> None:
+                self._save_data_sync()
+
+            await self._save_debouncer.call(_debounced_save)
 
     def get_session_data(self, session_id: str) -> dict[str, Any]:
         """
@@ -220,10 +288,7 @@ class DataManager:
 
     def clear_all_data(self):
         """清除所有数据"""
-        self._data = {
-            "sessions": {},
-            "metadata": {"created_at": datetime.now().isoformat()},
-        }
+        self._data = self._new_data()
         self._save_data_sync()
 
     def get_plugin_data(self, key: str, default: Any = None) -> Any:

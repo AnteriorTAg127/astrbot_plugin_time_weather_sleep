@@ -158,8 +158,8 @@ astrbot_plugin_time_weather_sleep/
 
 ## 依赖
 
-- Python 3.8+
-- AstrBot v4.23.0+
+- Python 3.12+
+- AstrBot v4.30.0+ (<5)
 
 ## 许可证
 

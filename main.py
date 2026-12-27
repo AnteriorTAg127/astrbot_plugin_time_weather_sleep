@@ -44,14 +44,18 @@ class TimeWeatherSleepPlugin(Star):
 
         Args:
             context: AstrBot 上下文
-            config: AstrBot 注入的插件配置（缺省时回退到 context.get_config()）
+            config: AstrBot 注入的插件配置
+
+        Raises:
+            ValueError: No plugin config was injected by the host.
         """
         super().__init__(context)
 
-        # 获取配置
-        self.config_manager = ConfigManager(
-            config if config is not None else context.get_config()
-        )
+        if config is None:
+            raise ValueError(
+                "AstrBot did not inject plugin config for astrbot_plugin_time_weather_sleep"
+            )
+        self.config_manager = ConfigManager(config)
 
         # 初始化数据管理器
         self.data_dir = str(StarTools.get_data_dir("astrbot_plugin_time_weather_sleep"))
@@ -316,6 +320,45 @@ class TimeWeatherSleepPlugin(Star):
         if time_period:
             sig += f"|{time_period}"
         return sig
+
+    _TWS_STATE_BLOCK_RE = re.compile(
+        r"<<<TWS_STATE>>>.*?<<</TWS_STATE>>>", flags=re.DOTALL
+    )
+
+    def _strip_l1_blocks_from_contexts(self, contexts: list[dict]) -> bool:
+        """
+        Remove stale L1 persistent state blocks from conversation contexts.
+
+        Only completed assistant/user turns are persisted; new marker blocks
+        injected into ``extra_user_content_parts`` are not in ``contexts`` yet.
+
+        Args:
+            contexts: LLM request context list, modified in place.
+
+        Returns:
+            Whether any L1 block was removed.
+        """
+        marker = "<<<TWS_STATE>>>"
+        changed = False
+        for ctx in contexts:
+            content = ctx.get("content")
+            if isinstance(content, str) and marker in content:
+                ctx["content"] = self._TWS_STATE_BLOCK_RE.sub("", content)
+                changed = True
+            elif isinstance(content, list):
+                kept = [
+                    part
+                    for part in content
+                    if not (
+                        isinstance(part, dict)
+                        and isinstance(part.get("text"), str)
+                        and marker in part["text"]
+                    )
+                ]
+                if len(kept) != len(content):
+                    ctx["content"] = kept
+                    changed = True
+        return changed
 
     def _l1_block_in_contexts(self, contexts: list[dict]) -> bool:
         """
@@ -583,7 +626,7 @@ class TimeWeatherSleepPlugin(Star):
         """
         在LLM请求前注入分层感知上下文
 
-        L1 持久状态块(<<<TWS_STATE>>>): 变更驱动注入，持久化。
+        L1 持久状态块(<<<TWS_STATE>>>): 变更驱动注入，替换旧块，持久化。
         L2 状态名标签(<<<TWS_TAG>>>): 每轮注入，标记临时不持久化，
         on_agent_done 兜底剥离旧历史中的标记。
 
@@ -613,13 +656,15 @@ class TimeWeatherSleepPlugin(Star):
                     and self.config_manager.injection_include_time_in_l1
                 )
             ):
+                # Replace semantics: strip any stale L1 block persisted in
+                # earlier history before deciding whether to inject a fresh one.
+                removed_old = self._strip_l1_blocks_from_contexts(req.contexts)
                 sig = self._compute_l1_signature(session_id)
                 # 消息计数：每轮递增
                 msgs_since = self._messages_since_l1.get(session_id, 0) + 1
                 self._messages_since_l1[session_id] = msgs_since
 
                 sig_changed = sig != self._last_l1_sig.get(session_id)
-                not_in_ctx = not self._l1_block_in_contexts(req.contexts)
                 msg_interval = self.config_manager.injection_force_refresh_messages
                 time_interval = self.config_manager.injection_force_refresh_minutes
                 msg_reached = msg_interval > 0 and msgs_since >= msg_interval
@@ -630,7 +675,7 @@ class TimeWeatherSleepPlugin(Star):
                     >= time_interval
                 )
 
-                if sig_changed or not_in_ctx or msg_reached or time_reached:
+                if removed_old or sig_changed or msg_reached or time_reached:
                     l1_text = await self._build_l1_block(session_id)
                     if l1_text:
                         self._inject_block(
@@ -981,38 +1026,65 @@ class TimeWeatherSleepPlugin(Star):
         response: LLMResponse | None,
     ):
         """
-        在 Agent 完成后剥离 L2 状态名标签块(<<<TWS_TAG>>>)
+        在 Agent 完成后剥离 L2 标签(<<<TWS_TAG>>>)与历史中的旧 L1 状态块(<<<TWS_STATE>>>)
 
-        遍历 run_context.messages，删除文本含 <<<TWS_TAG>>> 的 content part
-        或移除文本中的 <<<TWS_TAG>>>...<<</TWS_TAG>>> 段。
-        不碰 <<<TWS_STATE>>> 持久块、不删整条 Message。
+        遍历 run_context.messages，删除/移除标记的 content part 或文本段。
+        只保留当前轮最新注入的一份 <<<TWS_STATE>>> 块，不删整条 Message。
 
         Args:
             event: 消息事件
             run_context: Agent 运行上下文
             response: LLM 响应
         """
-        for msg in run_context.messages:
+        seen_l1 = False
+        for msg in reversed(run_context.messages):
             content = msg.content
 
             if isinstance(content, list):
-                # 过滤掉文本含 <<<TWS_TAG>>> 的 ContentPart
                 new_content = []
-                for part in content:
-                    if hasattr(part, "text") and "<<<TWS_TAG>>>" in part.text:
+                matches = [
+                    idx
+                    for idx, part in enumerate(content)
+                    if isinstance(getattr(part, "text", None), str)
+                    and "<<<TWS_STATE>>>" in part.text
+                ]
+                keep_idx = None if seen_l1 or not matches else matches[-1]
+                for idx, part in enumerate(content):
+                    text = getattr(part, "text", None)
+                    if isinstance(text, str) and "<<<TWS_TAG>>>" in text:
+                        continue
+                    if idx in matches and idx != keep_idx:
                         continue
                     new_content.append(part)
+                if keep_idx is not None:
+                    seen_l1 = True
                 if len(new_content) != len(content):
                     msg.content = new_content
 
-            elif isinstance(content, str) and "<<<TWS_TAG>>>" in content:
-                # 用正则移除 <<<TWS_TAG>>>...<<</TWS_TAG>>> 段
-                msg.content = re.sub(
+            elif isinstance(content, str):
+                stripped = re.sub(
                     r"<<<TWS_TAG>>>.*?<<</TWS_TAG>>>",
                     "",
                     content,
                     flags=re.DOTALL,
                 )
+                matches = list(self._TWS_STATE_BLOCK_RE.finditer(stripped))
+                if matches:
+                    # Keep only the last block of the latest turn; drop all
+                    # other L1 blocks from this string.
+                    keep = None if seen_l1 else matches[-1]
+                    parts = []
+                    last = 0
+                    for match in matches:
+                        parts.append(stripped[last : match.start()])
+                        if match is keep:
+                            parts.append(match.group(0))
+                        last = match.end()
+                    parts.append(stripped[last:])
+                    stripped = "".join(parts)
+                    seen_l1 = True
+                if stripped != content:
+                    msg.content = stripped
 
     # ==================== LLM 工具 ====================
 

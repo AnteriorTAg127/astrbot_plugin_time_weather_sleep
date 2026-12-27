@@ -49,6 +49,33 @@ def state_is_sleeping(sleep_state: Any) -> bool:
     )
 
 
+def _restore_sleep_timeline(value: Any) -> list[dict[str, Any]]:
+    """Normalize persisted stage values into SleepStage enum members.
+
+    Args:
+        value: Timeline loaded from JSON, with string or enum stage values.
+
+    Returns:
+        Timeline entries whose ``stage`` values are SleepStage members.
+    """
+    if not isinstance(value, list):
+        return []
+    timeline = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            continue
+        stage = entry.get("stage")
+        if isinstance(stage, str):
+            try:
+                stage = SleepStage(stage)
+            except ValueError:
+                continue
+        elif not isinstance(stage, SleepStage):
+            continue
+        timeline.append({**entry, "stage": stage})
+    return timeline
+
+
 class NightmareConfig:
     """噩梦配置"""
 
@@ -341,9 +368,10 @@ class SleepModule:
                         "message_queue": [],
                         "dreams": [],
                         "sleep_stage_timeline": (
-                            sleep_data.get("sleep_stage_timeline")
+                            _restore_sleep_timeline(
+                                sleep_data.get("sleep_stage_timeline")
+                            )
                             if state_is_sleeping(sleep_data.get("sleep_state", "awake"))
-                            and sleep_data.get("sleep_stage_timeline")
                             else []
                         ),
                         "consecutive_messages": 0,
@@ -369,10 +397,19 @@ class SleepModule:
         try:
             state = self._session_states.get(session_id, {})
             # 只保存需要持久化的数据
-            pre_sleep_messages = state.get("pre_sleep_messages", [])
-            # 限制保存条数，避免数据过大
-            if len(pre_sleep_messages) > 20:
-                pre_sleep_messages = pre_sleep_messages[-20:]
+            pre_sleep_messages = [
+                {
+                    **message,
+                    "time": (
+                        message["time"].isoformat()
+                        if isinstance(message.get("time"), datetime)
+                        else message.get("time")
+                    ),
+                }
+                if isinstance(message, dict) and "time" in message
+                else message
+                for message in state.get("pre_sleep_messages", [])[-20:]
+            ]
             sleep_data = {
                 "tiredness": state.get("tiredness", self.initial_tiredness),
                 "sleep_state": state.get("sleep_state", SleepState.AWAKE).value,
@@ -386,9 +423,12 @@ class SleepModule:
                 sleep_data["planned_wake_time"] = _datetime_to_iso(
                     state.get("planned_wake_time")
                 )
-                sleep_data["sleep_stage_timeline"] = state.get(
-                    "sleep_stage_timeline", []
-                )
+                sleep_data["sleep_stage_timeline"] = [
+                    {**entry, "stage": entry["stage"].value}
+                    if isinstance(entry, dict) and isinstance(entry.get("stage"), Enum)
+                    else entry
+                    for entry in state.get("sleep_stage_timeline", [])
+                ]
             self.data_manager.update_session_data(
                 session_id, "sleep_state_data", sleep_data
             )
