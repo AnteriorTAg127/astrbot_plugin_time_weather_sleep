@@ -822,7 +822,7 @@ class SleepModule:
         state = self._get_session_state(session_id)
 
         # 保存入睡前的消息记录（用于梦境生成）
-        pre_sleep_messages = state.get("message_queue", []).copy()
+        pre_sleep_messages = state.get("pre_sleep_messages", []).copy()
 
         state["sleep_state"] = (
             SleepState.NAPPING if sleep_type == "nap" else SleepState.SLEEPING
@@ -1552,6 +1552,18 @@ class SleepModule:
         """
         state = self._get_session_state(session_id)
         state["message_queue"].append(message)
+        self._save_session_state(session_id, state)
+
+    def set_pre_sleep_messages(self, session_id: str, messages: list[dict[str, Any]]):
+        """
+        Store the awake conversation buffer captured before trying to sleep.
+
+        Args:
+            session_id: 会话ID
+            messages: Bounded message dicts collected while awake
+        """
+        state = self._get_session_state(session_id)
+        state["pre_sleep_messages"] = messages[-20:]
         self._save_session_state(session_id, state)
 
     def get_sleep_state(self, session_id: str) -> SleepState:

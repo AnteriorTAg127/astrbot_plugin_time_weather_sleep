@@ -6,7 +6,8 @@
 
 import asyncio
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Any
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
@@ -16,6 +17,9 @@ from astrbot.api.star import Context, Star, StarTools, register
 from astrbot.core.agent.message import TextPart
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.astr_agent_context import AstrAgentContext
+from astrbot.core.astr_agent_runtime.main_agent.persona import (
+    CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT,
+)
 
 from .modules.sleep_module import SleepModule, SleepState
 from .modules.time_module import TimeModule
@@ -64,6 +68,14 @@ class TimeWeatherSleepPlugin(Star):
 
         # 睡眠期间连续消息跟踪 (session_id -> (last_sender, last_message_time))
         self._sleep_last_message_info: dict[str, tuple[str, datetime]] = {}
+
+        # Bounded pre-sleep conversation buffer (session_id -> list of message dicts).
+        # Collected while awake by on_waiting_llm_request so insomnia checks and
+        # today's event summary use the actual conversation preceding sleep.
+        self._pre_sleep_buffers: dict[str, list[dict[str, Any]]] = {}
+        self._pre_sleep_buffer_max_messages = 20
+        self._pre_sleep_buffer_max_chars = 500
+        self._pre_sleep_buffer_window = timedelta(minutes=30)
 
         # 睡眠回复已发送标记 (session_id -> bool)，入睡提示和睡眠回复各只发一次，之后静默丢弃
         self._sleep_reply_sent: dict[str, bool] = {}
@@ -197,8 +209,28 @@ class TimeWeatherSleepPlugin(Star):
             return ""
         try:
             personality_id = await self._get_personality_id(event)
+            (
+                _,
+                _,
+                use_webchat_special_default,
+            ) = await persona_manager.resolve_selected_persona(
+                umo=event.unified_msg_origin,
+                platform_name=event.get_platform_name(),
+            )
             persona = persona_manager.get_persona_v3_by_id(personality_id)
-            return (persona or {}).get("prompt") or ""
+            if persona:
+                return persona.get("prompt") or ""
+
+            # WebChat implicit default persona resolves to _chatui_default_ with
+            # persona=None; core injects CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT
+            # when enable_default_system_prompt is not False.
+            if (
+                use_webchat_special_default
+                and personality_id == "_chatui_default_"
+                and event.get_extra("enable_default_system_prompt") is not False
+            ):
+                return CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT.strip()
+            return ""
         except (AttributeError, TypeError, KeyError) as e:
             logger.debug(f"获取角色设定失败: {e}")
             return ""
@@ -262,10 +294,7 @@ class TimeWeatherSleepPlugin(Star):
             is_grumpy, _ = self.sleep_module.is_grumpy_active(session_id)
             grumpy_active = str(is_grumpy)
 
-        if (
-            self.config_manager.injection_include_time_in_l1
-            and self.time_module
-        ):
+        if self.config_manager.injection_include_time_in_l1 and self.time_module:
             time_period = self.time_module.get_fuzzy_time().get("period", "")
 
         sig = f"{season}|{weather_name}|{tiredness_level}|{grumpy_active}"
@@ -313,10 +342,7 @@ class TimeWeatherSleepPlugin(Star):
         parts = []
 
         # 时段信息（最前面，若启用）
-        if (
-            self.config_manager.injection_include_time_in_l1
-            and self.time_module
-        ):
+        if self.config_manager.injection_include_time_in_l1 and self.time_module:
             period = self.time_module.get_fuzzy_time().get("period", "")
             if period:
                 parts.append(f"当前时段：{period}")
@@ -336,9 +362,7 @@ class TimeWeatherSleepPlugin(Star):
                     )
                 )
             else:
-                weather_prompt = self.weather_module.generate_weather_prompt(
-                    session_id
-                )
+                weather_prompt = self.weather_module.generate_weather_prompt(session_id)
             if weather_prompt:
                 parts.append(weather_prompt)
 
@@ -439,6 +463,51 @@ class TimeWeatherSleepPlugin(Star):
             TextPart(text=f"{marker_open}\n{text}\n{marker_close}").mark_as_temp()
         )
 
+    def _record_pre_sleep_message(
+        self, session_id: str, message_content: str, sender: str
+    ):
+        """
+        Append an awake conversation turn to the bounded pre-sleep buffer.
+
+        Args:
+            session_id: Unified message origin of the session.
+            message_content: Plain text of the user message.
+            sender: Display name of the sender.
+        """
+        content = (message_content or "").strip()
+        if not content or content.startswith("/"):
+            return
+
+        now = datetime.now()
+        buffer = self._pre_sleep_buffers.setdefault(session_id, [])
+        cutoff = now - self._pre_sleep_buffer_window
+        buffer[:] = [
+            item
+            for item in buffer
+            if isinstance(item.get("time"), datetime) and item["time"] >= cutoff
+        ]
+
+        buffer.append(
+            {
+                "content": content[: self._pre_sleep_buffer_max_chars],
+                "time": now,
+                "sender": sender,
+            }
+        )
+        del buffer[: -self._pre_sleep_buffer_max_messages]
+
+    def _consume_pre_sleep_messages(self, session_id: str) -> list[dict[str, Any]]:
+        """
+        Take the current awake conversation buffer for handoff to SleepModule.
+
+        Args:
+            session_id: Unified message origin of the session.
+
+        Returns:
+            Copied message list, cleared from the in-memory buffer.
+        """
+        return self._pre_sleep_buffers.pop(session_id, [])
+
     @filter.on_llm_request()
     async def on_llm_request(self, event: AstrMessageEvent, req: ProviderRequest):
         """
@@ -468,7 +537,10 @@ class TimeWeatherSleepPlugin(Star):
             if (
                 self.weather_module
                 or self.sleep_module
-                or (self.time_module and self.config_manager.injection_include_time_in_l1)
+                or (
+                    self.time_module
+                    and self.config_manager.injection_include_time_in_l1
+                )
             ):
                 sig = self._compute_l1_signature(session_id)
                 # 消息计数：每轮递增
@@ -481,13 +553,10 @@ class TimeWeatherSleepPlugin(Star):
                 time_interval = self.config_manager.injection_force_refresh_minutes
                 msg_reached = msg_interval > 0 and msgs_since >= msg_interval
                 last_inject = self._last_l1_inject_time.get(session_id)
-                time_reached = (
-                    time_interval > 0
-                    and (
-                        last_inject is None
-                        or (datetime.now() - last_inject).total_seconds() / 60
-                        >= time_interval
-                    )
+                time_reached = time_interval > 0 and (
+                    last_inject is None
+                    or (datetime.now() - last_inject).total_seconds() / 60
+                    >= time_interval
                 )
 
                 if sig_changed or not_in_ctx or msg_reached or time_reached:
@@ -497,9 +566,7 @@ class TimeWeatherSleepPlugin(Star):
                             req, l1_text, "<<<TWS_STATE>>>", "<<</TWS_STATE>>>"
                         )
                         if self.config_manager.debug_mode:
-                            logger.debug(
-                                f"已注入 L1 状态块: {l1_text[:100]}..."
-                            )
+                            logger.debug(f"已注入 L1 状态块: {l1_text[:100]}...")
                     self._last_l1_sig[session_id] = sig
                     self._last_l1_inject_time[session_id] = datetime.now()
                     self._messages_since_l1[session_id] = 0
@@ -507,9 +574,7 @@ class TimeWeatherSleepPlugin(Star):
             # L2 状态名标签：每轮注入，on_agent_done 剥离
             l2_text = self._build_l2_tag(session_id, event.message_str)
             if l2_text:
-                self._inject_block(
-                    req, l2_text, "<<<TWS_TAG>>>", "<<</TWS_TAG>>>"
-                )
+                self._inject_block(req, l2_text, "<<<TWS_TAG>>>", "<<</TWS_TAG>>>")
                 if self.config_manager.debug_mode:
                     logger.debug(f"已注入 L2 标签: {l2_text[:100]}...")
 
@@ -536,12 +601,18 @@ class TimeWeatherSleepPlugin(Star):
         session_id = self._get_session_id(event)
         message_content = event.message_str
 
+        # Collect awake conversation only after confirming the session is allowed
+        # and not sleeping; queue_message() is for messages received during sleep.
         try:
             # 检查睡眠状态
             if self.sleep_module and self.sleep_module.is_sleeping(session_id):
                 # 睡眠期间的消息处理
                 await self._handle_sleep_message(event, session_id, message_content)
                 return
+
+            self._record_pre_sleep_message(
+                session_id, message_content, event.get_sender_name()
+            )
 
             # 更新天气
             if self.weather_module:
@@ -592,6 +663,12 @@ class TimeWeatherSleepPlugin(Star):
                     # 获取角色设定用于失眠判断
                     personality = await self._get_personality_description(event)
 
+                    # Hand off the buffered awake conversation to SleepModule
+                    # before try_sleep decides between insomnia and sleep.
+                    self.sleep_module.set_pre_sleep_messages(
+                        session_id, self._consume_pre_sleep_messages(session_id)
+                    )
+
                     # 传入额外参数用于睡眠质量计算和失眠判断
                     sleep_state, msg = await self.sleep_module.try_sleep(
                         session_id,
@@ -617,6 +694,7 @@ class TimeWeatherSleepPlugin(Star):
                         # 进入睡眠，发送提示（只发送一次）
                         # 重置睡眠回复标记，确保本次睡眠可以发一次回复
                         self._sleep_reply_sent.pop(session_id, None)
+                        self._pre_sleep_buffers.pop(session_id, None)
                         await event.send(
                             MessageChain([Plain("哈欠...好困，我先睡一会儿...Zzz")])
                         )
@@ -701,7 +779,9 @@ class TimeWeatherSleepPlugin(Star):
                     context_lines.append("- 唤醒情境：刚从睡眠中自然醒来")
 
                 if wake_info.get("message_summary"):
-                    context_lines.append(f"- 睡眠期间消息摘要：{wake_info['message_summary']}")
+                    context_lines.append(
+                        f"- 睡眠期间消息摘要：{wake_info['message_summary']}"
+                    )
 
                 dream = wake_info.get("dream")
                 if dream:

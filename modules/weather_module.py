@@ -372,9 +372,9 @@ class WeatherModule:
                     )
                     weather_start_time = now
                     logger.debug(
-                            f"[WeatherModule] 会话 {session_id} "
-                            "的计划变化时间已过期，已重新计算"
-                        )
+                        f"[WeatherModule] 会话 {session_id} "
+                        "的计划变化时间已过期，已重新计算"
+                    )
 
                 self._session_states[session_id] = {
                     "current_weather": weather_data.get(
