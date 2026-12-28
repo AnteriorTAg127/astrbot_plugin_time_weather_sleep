@@ -396,8 +396,6 @@ def configure_fake_modules(plugin):
     plugin.config_manager._config.update(
         {
             "injection_include_time_in_l1": False,
-            "injection_force_refresh_messages": 0,
-            "injection_force_refresh_minutes": 0,
         }
     )
 
@@ -730,14 +728,36 @@ async def test_waiting_llm_request_stops_event_during_sleep(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_data_manager_corrupt_file_is_never_overwritten(tmp_path):
+    """Round-3 blocker: corrupt JSON is backed up but original bytes stay intact."""
+    data_file = tmp_path / DataManager.DATA_FILE
+    original = '{"sessions": {"webchat:bob": {"tiredness": 42}}, BROKEN'
+    data_file.write_text(original, encoding="utf-8")
+    original_bytes = data_file.read_bytes()
+
+    dm = DataManager(str(tmp_path))
+    assert dm._load_failed is True
+    dm.update_session_data("webchat:new", "note", "should not overwrite")
+    await dm.save_data(immediate=True)
+    await dm.flush()
+
+    backups = list(tmp_path.glob(f"{DataManager.DATA_FILE}.corrupt.*"))
+    assert len(backups) == 1
+    assert backups[0].read_bytes() == original_bytes
+    assert data_file.read_bytes() == original_bytes
+    assert dm._load_failed is True
+
+
+@pytest.mark.asyncio
 async def test_data_manager_unreadable_file_is_never_overwritten(tmp_path):
-    """Blocker 1: chmod 000 read failure must not allow an empty save to delete data."""
+    """Round-3 blocker: chmod 000 read failure keeps read-only, original untouched."""
     data_file = tmp_path / DataManager.DATA_FILE
     original = json.dumps(
         {"sessions": {"webchat:bob": {"sleep_state_data": {"tiredness": 42}}}},
         ensure_ascii=False,
     )
     data_file.write_text(original, encoding="utf-8")
+    original_bytes = data_file.read_bytes()
     data_file.chmod(0)
     try:
         dm = DataManager(str(tmp_path))
@@ -745,32 +765,28 @@ async def test_data_manager_unreadable_file_is_never_overwritten(tmp_path):
         dm.update_session_data("webchat:new", "note", "should not overwrite")
         await dm.save_data(immediate=True)
         await dm.flush()
-        # The unreadable original was moved aside into a recoverable backup;
-        # no save may ever destroy those bytes.
         backups = list(tmp_path.glob(f"{DataManager.DATA_FILE}.corrupt.*"))
-        assert len(backups) == 1
-        # The backup preserves the original permissions as well as its bytes.
-        backups[0].chmod(0o600)
-        assert backups[0].read_text(encoding="utf-8") == original
-        assert json.loads(data_file.read_text(encoding="utf-8"))["sessions"] == {
-            "webchat:new": {"note": "should not overwrite"}
-        }
+        # chmod 000 prevents reading for backup, but the original is still untouched.
+        assert backups == []
+        assert dm._load_failed is True
     finally:
         data_file.chmod(0o600)
+        assert data_file.read_bytes() == original_bytes
 
 
 @pytest.mark.asyncio
 async def test_data_manager_blocks_write_when_backup_paths_fail(monkeypatch, tmp_path):
-    """Blocker 1: if both backup paths fail, never os.replace the original."""
+    """Round-3 blocker: with load failure, no write path may replace the original."""
     data_file = tmp_path / DataManager.DATA_FILE
     original = '{"sessions": {"webchat:bob": {"tiredness": 9}}}'
     data_file.write_text(original, encoding="utf-8")
     dm = DataManager(str(tmp_path))
     dm._load_failed = True
-    monkeypatch.setattr(os, "replace", MagicMock(side_effect=OSError("replace denied")))
-    monkeypatch.setattr(shutil, "copy2", MagicMock(side_effect=OSError("copy denied")))
+    replace = MagicMock(side_effect=AssertionError("must not replace original"))
+    monkeypatch.setattr(os, "replace", replace)
     await dm.save_data(immediate=True)
     assert data_file.read_text(encoding="utf-8") == original
+    replace.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -933,3 +949,55 @@ async def test_sqlite_history_does_not_accumulate_l1_over_five_turns(
     assert injected_per_turn == [injected_per_turn[0]] * 5
     assert projected_l1_counts == [0, 0, 0, 0, 0]
     assert projected_l1_chars == [0, 0, 0, 0, 0]
+
+
+@pytest.mark.asyncio
+async def test_on_agent_done_strips_markers_when_part_count_unchanged(monkeypatch):
+    """Round-3 regression: cleaning text inside a single part must be written back."""
+    plugin = make_plugin(monkeypatch)
+    configure_fake_modules(plugin)
+
+    stale_tag = "<<<TWS_TAG>>>\ntired\n<<</TWS_TAG>>>"
+    run_context = types.SimpleNamespace(
+        messages=[
+            types.SimpleNamespace(
+                role="user",
+                content=[TextPart(text=f"hello {stale_tag} world")],
+            )
+        ]
+    )
+    await plugin.on_agent_done(FakeEvent("webchat:alice", "hi"), run_context, None)
+
+    assert len(run_context.messages[0].content) == 1
+    assert run_context.messages[0].content[0].text == "hello  world"
+
+    # Same cleanup on dict content parts (as produced by dump_messages), with
+    # an L1 block kept in the nearest (last) message and an older one dropped.
+    dict_context = types.SimpleNamespace(
+        messages=[
+            types.SimpleNamespace(
+                role="user",
+                content=[
+                    {"type": "text", "text": "old <<<TWS_STATE>>>\nwinter\n<<</TWS_STATE>>>"}
+                ],
+            ),
+            types.SimpleNamespace(
+                role="user",
+                content=[
+                    {
+                        "type": "text",
+                        "text": "hi <<<TWS_STATE>>>\nsummer\n<<</TWS_STATE>>> "
+                        + stale_tag
+                        + " there",
+                    }
+                ],
+            ),
+        ]
+    )
+    await plugin.on_agent_done(
+        FakeEvent("webchat:alice", "hi"), dict_context, None
+    )
+    assert dict_context.messages[0].content[0]["text"] == "old "
+    assert dict_context.messages[1].content[0]["text"] == (
+        "hi <<<TWS_STATE>>>\nsummer\n<<</TWS_STATE>>>  there"
+    )

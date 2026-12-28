@@ -284,7 +284,6 @@ class TimeWeatherSleepPlugin(Star):
     _TWS_STATE_BLOCK_RE = re.compile(
         r"<<<TWS_STATE>>>.*?<<</TWS_STATE>>>", flags=re.DOTALL
     )
-    _TWS_TAG_BLOCK_RE = re.compile(r"<<<TWS_TAG>>>.*?<<</TWS_TAG>>>", flags=re.DOTALL)
     _TWS_MARKER_BLOCK_RE = re.compile(
         r"<<<(?:TWS_STATE|TWS_TAG)>>>.*?<<</(?:TWS_STATE|TWS_TAG)>>>",
         flags=re.DOTALL,
@@ -600,7 +599,7 @@ class TimeWeatherSleepPlugin(Star):
                 event.stop_event()
                 return
 
-            # L1 持久状态块：变更驱动注入 + 周期强制刷新
+            # L1 状态块：每轮按当前状态临时注入
             if (
                 self.weather_module
                 or self.sleep_module
@@ -1013,7 +1012,7 @@ class TimeWeatherSleepPlugin(Star):
                         new_content.append(part)
                 if keep_idx is not None:
                     seen_l1 = True
-                if len(new_content) != len(content):
+                if new_content != content:
                     msg.content = new_content
 
             elif isinstance(content, str):

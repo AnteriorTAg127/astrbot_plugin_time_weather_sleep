@@ -48,6 +48,10 @@ class DataManager:
     DATA_FILE = "time_weather_sleep_data.json"
     SAVE_DELAY = 5.0  # 节流延迟时间（秒）
 
+    DATA_LOAD_FAILED_MESSAGE = (
+        "数据文件加载失败，已禁用持久化，请人工恢复损坏文件后重启插件"
+    )
+
     def __init__(self, data_dir: str):
         """
         初始化数据管理器
@@ -102,7 +106,10 @@ class DataManager:
             logger.error(f"扫描临时文件失败: {e}")
 
     def _backup_corrupt_file(self) -> str | None:
-        """Move a corrupt data file aside so its bytes remain recoverable.
+        """Copy a corrupt data file aside without touching the original bytes.
+
+        The original file stays in place (read-only until manually restored) so
+        no save can ever replace its contents with an empty snapshot.
 
         Returns:
             Path of the backup, or None when no backup could be created.
@@ -110,19 +117,14 @@ class DataManager:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         backup_path = f"{self.data_file}.corrupt.{stamp}"
         try:
-            os.replace(self.data_file, backup_path)
+            shutil.copy2(self.data_file, backup_path)
             return backup_path
         except OSError as e:
             logger.error(f"备份损坏的数据文件失败: {e}")
-            try:
-                shutil.copy2(self.data_file, backup_path)
-                return backup_path
-            except OSError as copy_err:
-                logger.error(f"复制损坏的数据文件也失败: {copy_err}")
-                return None
+            return None
 
     def _load_data(self):
-        """从文件加载数据"""
+        """从文件加载数据；加载失败时保持只读，绝不写回空快照"""
         try:
             if os.path.exists(self.data_file):
                 with open(self.data_file, encoding="utf-8") as f:
@@ -135,26 +137,32 @@ class DataManager:
                 self._data = self._new_data()
                 logger.info("数据文件不存在，创建新数据")
                 self._save_data_sync()
-        except (json.JSONDecodeError, ValueError) as e:
-            backup_path = self._backup_corrupt_file()
-            self._load_failed = backup_path is None
-            logger.error(
-                f"解析数据文件时出错: {e}，已备份到 {backup_path}，将创建新数据"
-            )
-            self._data = self._new_data()
-        except OSError as e:
-            # Unreadable original data must never be replaced by an empty
-            # snapshot on the next save.
+        except (json.JSONDecodeError, ValueError, OSError) as e:
             self._load_failed = True
-            logger.error(f"加载数据时出错: {e}，已禁止覆盖原文件")
+            backup_path = self._backup_corrupt_file()
+            if backup_path:
+                logger.error(
+                    f"解析数据文件时出错: {e}，已备份到 {backup_path}；"
+                    f"原文件未修改，{self.DATA_LOAD_FAILED_MESSAGE}"
+                )
+            else:
+                logger.error(
+                    f"解析数据文件时出错: {e}，备份失败；"
+                    f"原文件未修改，{self.DATA_LOAD_FAILED_MESSAGE}"
+                )
             self._data = self._new_data()
         except Exception as e:
             self._load_failed = True
-            logger.error(f"加载数据时发生未知错误: {e}，已禁止覆盖原文件")
+            logger.error(
+                f"加载数据时发生未知错误: {e}，{self.DATA_LOAD_FAILED_MESSAGE}"
+            )
             self._data = self._new_data()
 
     def _save_data_sync(self):
         """同步保存数据到文件（内部使用）"""
+        if self._load_failed:
+            logger.error(self.DATA_LOAD_FAILED_MESSAGE)
+            return
         try:
             # 更新最后修改时间
             if not isinstance(self._data, dict):
@@ -169,15 +177,6 @@ class DataManager:
                 indent=2,
                 default=_json_default,
             )
-            # Back up and unlink the unreadable original before a new write;
-            # otherwise os.replace could still succeed on an unreadable file.
-            if self._load_failed:
-                backup_path = self._backup_corrupt_file()
-                if not backup_path:
-                    logger.error("无法移除不可读的原始数据文件，拒绝写入以避免数据丢失")
-                    return
-                self._load_failed = False
-                logger.warning(f"已备份不可读的原始数据文件到 {backup_path}")
             # Write to a temporary file in the same directory and replace
             # atomically so serialization or I/O errors never truncate the
             # existing data file.
@@ -190,7 +189,6 @@ class DataManager:
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp_path, self.data_file)
-                self._load_failed = False
             except BaseException:
                 try:
                     os.unlink(tmp_path)

@@ -283,22 +283,10 @@
         "editor_mode": true,
         "editor_language": "json"
     },
-    "injection_force_refresh_messages": {
-        "type": "int",
-        "description": "L1状态块强制刷新的消息间隔",
-        "hint": "每N条用户消息强制重注入一次L1状态块（0=关闭，仅状态变化时注入）",
-        "default": 0
-    },
-    "injection_force_refresh_minutes": {
-        "type": "int",
-        "description": "L1状态块强制刷新的时间间隔（分钟）",
-        "hint": "距上次注入超过T分钟强制重注入L1状态块（0=关闭）",
-        "default": 0
-    },
     "injection_include_time_in_l1": {
         "type": "bool",
         "description": "将当前时段纳入L1状态块",
-        "hint": "开启后时段变化会触发L1重注入，防止模型时间混乱",
+        "hint": "开启后每轮注入的L1状态块包含当前时段，防止模型时间混乱",
         "default": true
     },
     "enable_admin_commands": {
