@@ -93,13 +93,6 @@ class TimeWeatherSleepPlugin(Star):
         # 由 on_llm_request 读取并追加到用户消息上下文中
         self._pending_context_injections: dict[str, str] = {}
 
-        # L1 持久状态块签名缓存，用于变更驱动注入
-        self._last_l1_sig: dict[str, str] = {}
-
-        # L1 注入周期跟踪
-        self._last_l1_inject_time: dict[str, datetime] = {}
-        self._messages_since_l1: dict[str, int] = {}
-
         # 初始化标志
         self._initialized = False
 
@@ -288,40 +281,6 @@ class TimeWeatherSleepPlugin(Star):
 
         return True
 
-    def _compute_l1_signature(self, session_id: str) -> str:
-        """
-        计算 L1 持久状态块的签名，用于变更检测
-
-        Args:
-            session_id: 会话ID
-
-        Returns:
-            签名字符串，格式: "season|weather_name|tiredness_level|grumpy_active|time_period"
-        """
-        season = "none"
-        weather_name = "none"
-        tiredness_level = "none"
-        grumpy_active = "False"
-        time_period = ""
-
-        if self.weather_module:
-            season = self.weather_module.get_current_season()
-            weather_name = self.weather_module.get_current_weather(session_id)
-
-        if self.sleep_module:
-            tl = self.sleep_module.get_tiredness_level(session_id)
-            tiredness_level = tl if tl else "none"
-            is_grumpy, _ = self.sleep_module.is_grumpy_active(session_id)
-            grumpy_active = str(is_grumpy)
-
-        if self.config_manager.injection_include_time_in_l1 and self.time_module:
-            time_period = self.time_module.get_fuzzy_time().get("period", "")
-
-        sig = f"{season}|{weather_name}|{tiredness_level}|{grumpy_active}"
-        if time_period:
-            sig += f"|{time_period}"
-        return sig
-
     _TWS_STATE_BLOCK_RE = re.compile(
         r"<<<TWS_STATE>>>.*?<<</TWS_STATE>>>", flags=re.DOTALL
     )
@@ -372,24 +331,6 @@ class TimeWeatherSleepPlugin(Star):
                     new_content.append(part)
                 ctx["content"] = new_content
         return removed
-
-    def _count_valid_l1_in_contexts(self, contexts: list[dict]) -> int:
-        """Count complete ``<<<TWS_STATE>>>...<<</TWS_STATE>>>`` blocks in contexts."""
-        count = 0
-        for ctx in contexts:
-            content = ctx.get("content")
-            if isinstance(content, str):
-                count += len(self._TWS_STATE_BLOCK_RE.findall(content))
-            elif isinstance(content, list):
-                for part in content:
-                    text = (
-                        part.get("text")
-                        if isinstance(part, dict)
-                        else getattr(part, "text", None)
-                    )
-                    if isinstance(text, str):
-                        count += len(self._TWS_STATE_BLOCK_RE.findall(text))
-        return count
 
     @classmethod
     def _strip_marker_segments(cls, text: str) -> str:
@@ -533,11 +474,11 @@ class TimeWeatherSleepPlugin(Star):
             text: 块内容文本
             marker_open: 开标记
             marker_close: 闭标记
-            persistent: When True, keep the block in conversation history
+            persistent: Deprecated; state blocks are always excluded from
+                persisted conversation history to prevent monotonic growth.
         """
         part = TextPart(text=f"{marker_open}\n{text}\n{marker_close}")
-        if not persistent:
-            part.mark_as_temp()
+        part.mark_as_temp()
         req.extra_user_content_parts.append(part)
 
     def _record_pre_sleep_message(
@@ -638,9 +579,9 @@ class TimeWeatherSleepPlugin(Star):
         """
         在LLM请求前注入分层感知上下文
 
-        L1 持久状态块(<<<TWS_STATE>>>): 变更驱动注入，替换旧块，持久化。
+        L1 状态块(<<<TWS_STATE>>>): 每次请求按当前状态注入，标记 _no_save 不落库。
         L2 状态名标签(<<<TWS_TAG>>>): 每轮注入，标记临时不持久化，
-        on_agent_done 兜底剥离旧历史中的标记。
+        on_agent_done 兜底剥离旧历史中遗留的标记。
 
         Args:
             event: 消息事件
@@ -668,50 +609,21 @@ class TimeWeatherSleepPlugin(Star):
                     and self.config_manager.injection_include_time_in_l1
                 )
             ):
-                # Replace semantics: refresh only when the state signature
-                # changed or the configured interval elapsed. If history was
-                # cleared (/reset or compression) and no valid L1 block remains,
-                # re-inject the cached block without rebuilding it.
-                has_valid_l1 = self._count_valid_l1_in_contexts(req.contexts) > 0
-                sig = self._compute_l1_signature(session_id)
-                # 消息计数：每轮递增
-                msgs_since = self._messages_since_l1.get(session_id, 0) + 1
-                self._messages_since_l1[session_id] = msgs_since
-
-                sig_changed = sig != self._last_l1_sig.get(session_id)
-                msg_interval = self.config_manager.injection_force_refresh_messages
-                time_interval = self.config_manager.injection_force_refresh_minutes
-                msg_reached = msg_interval > 0 and msgs_since >= msg_interval
-                last_inject = self._last_l1_inject_time.get(session_id)
-                time_reached = time_interval > 0 and (
-                    last_inject is None
-                    or (datetime.now() - last_inject).total_seconds() / 60
-                    >= time_interval
-                )
-
-                if sig_changed or msg_reached or time_reached:
-                    self._strip_l1_blocks_from_contexts(req.contexts)
-                    should_inject_l1 = True
-                else:
-                    # Preserve a valid block already in history; re-inject only
-                    # when history was cleared (/reset or compression).
-                    should_inject_l1 = not has_valid_l1
-
-                if should_inject_l1:
-                    l1_text = await self._build_l1_block(session_id)
-                    if l1_text:
-                        self._inject_block(
-                            req,
-                            l1_text,
-                            "<<<TWS_STATE>>>",
-                            "<<</TWS_STATE>>>",
-                            persistent=True,
-                        )
-                        if self.config_manager.debug_mode:
-                            logger.debug(f"已注入 L1 状态块: {l1_text[:100]}...")
-                    self._last_l1_sig[session_id] = sig
-                    self._last_l1_inject_time[session_id] = datetime.now()
-                    self._messages_since_l1[session_id] = 0
+                # Strip any legacy L1 blocks left in persisted history, then
+                # inject one fresh _no_save block for this LLM request. The
+                # block is never written to SQLite, so history cannot grow
+                # monotonically across turns.
+                self._strip_l1_blocks_from_contexts(req.contexts)
+                l1_text = await self._build_l1_block(session_id)
+                if l1_text:
+                    self._inject_block(
+                        req,
+                        l1_text,
+                        "<<<TWS_STATE>>>",
+                        "<<</TWS_STATE>>>",
+                    )
+                    if self.config_manager.debug_mode:
+                        logger.debug(f"已注入 L1 状态块: {l1_text[:100]}...")
 
             # L2 状态名标签：每轮注入，on_agent_done 剥离
             l2_text = self._build_l2_tag(session_id, event.message_str)

@@ -32,11 +32,13 @@ plugin_pkg = importlib.util.module_from_spec(plugin_spec)
 sys.modules[PLUGIN_NAME] = plugin_pkg
 plugin_spec.loader.exec_module(plugin_pkg)
 
-from astrbot.core.agent.message import TextPart
+from astrbot.core.agent.message import Message, TextPart, dump_messages, load_messages
 from astrbot.core.astr_agent_runtime.main_agent.persona import (
     CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT,
 )
+from astrbot.core.conversation_mgr import ConversationManager
 from astrbot.core.db.conversation import persistent_messages
+from astrbot.core.db.sqlite import SQLiteDatabase
 from astrbot.core.provider.entities import ProviderRequest
 
 main = importlib.import_module(f"{PLUGIN_NAME}.main")
@@ -325,8 +327,8 @@ async def test_sleep_messages_do_not_contaminate_pre_sleep_buffer(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_l1_state_block_persists_once_while_l2_stays_temp(monkeypatch):
-    """L1: TWS_STATE survives host history sanitization; TWS_TAG stays temporary."""
+async def test_l1_state_block_stays_temp_while_l2_stays_temp(monkeypatch):
+    """Blocker 2: TWS_STATE and TWS_TAG are both masked as _no_save."""
     plugin = make_plugin(monkeypatch)
     configure_fake_modules(plugin)
 
@@ -339,24 +341,17 @@ async def test_l1_state_block_persists_once_while_l2_stays_temp(monkeypatch):
     l1, l2 = parts
     assert "<<<TWS_STATE>>>" in l1.text
     assert "<<<TWS_TAG>>>" in l2.text
-    assert l1._no_save is False
+    assert l1._no_save is True
     assert l2._no_save is True
 
     dumped = [p.model_dump_for_context() for p in parts]
-    sanitized = persistent_messages([{"role": "user", "content": dumped}])
-    assert len(sanitized) == 1
-    assert "<<<TWS_STATE>>>" in sanitized[0]["content"][0]["text"]
-    assert all("<<<TWS_TAG>>>" not in p["text"] for p in sanitized[0]["content"])
+    sanitized_json = json.dumps(
+        persistent_messages([{"role": "user", "content": dumped}]), ensure_ascii=False
+    )
+    assert "<<<TWS_STATE>>>" not in sanitized_json
+    assert "<<<TWS_TAG>>>" not in sanitized_json
 
-    # Second turn sees a valid L1 already in contexts: no rebuild/re-inject.
-    req2 = ProviderRequest(prompt="again", contexts=sanitized)
-    build_spy = MagicMock(wraps=plugin._build_l1_block)
-    plugin._build_l1_block = build_spy
-    await plugin.on_llm_request(event, req2)
-    assert len([p for p in req2.extra_user_content_parts if "<<<TWS_STATE>>>" in p.text]) == 0
-    build_spy.assert_not_called()
-
-    # After /reset or compression clears history, L1 must be re-injected.
+    # Empty /reset or compacted history still receives a fresh L1 block.
     for cleared in ([], [{"role": "user", "content": "compressed summary"}]):
         req_reset = ProviderRequest(prompt="after reset", contexts=list(cleared))
         await plugin.on_llm_request(event, req_reset)
@@ -364,13 +359,14 @@ async def test_l1_state_block_persists_once_while_l2_stays_temp(monkeypatch):
             p for p in req_reset.extra_user_content_parts if "<<<TWS_STATE>>>" in p.text
         ]
         assert len(injected) == 1
+        assert injected[0]._no_save is True
         assert "Season: winter" in injected[0].text
 
     # on_agent_done leaves exactly one L1 block and strips all L2 tags.
     run_context = types.SimpleNamespace(
         messages=[
             types.SimpleNamespace(
-                role="user", content=sanitized[0]["content"]
+                role="user", content=[{"type": "text", "text": "hello"}]
             ),
             types.SimpleNamespace(
                 role="user",
@@ -408,27 +404,24 @@ def configure_fake_modules(plugin):
 
 @pytest.mark.asyncio
 async def test_l1_blocks_are_replaced_not_accumulated(monkeypatch):
-    """Major: each turn keeps at most one fresh TWS_STATE block in history."""
+    """Blocker 2: legacy persisted L1 blocks are stripped before fresh injection."""
     plugin = make_plugin(monkeypatch)
     configure_fake_modules(plugin)
     event = FakeEvent("webchat:alice", "hello")
 
-    # First turn: L1 persists into sanitized history.
-    req1 = ProviderRequest(prompt="hello", contexts=[])
-    await plugin.on_llm_request(event, req1)
-    history = persistent_messages(
-        [
-            {
-                "role": "user",
-                "content": [
-                    p.model_dump_for_context() for p in req1.extra_user_content_parts
-                ],
-            }
-        ]
-    )
+    # Legacy history contains a persisted L1 block mixed with user text.
+    history = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": "hello <<<TWS_STATE>>>\nWeather: sunny\n<<</TWS_STATE>>> world",
+                }
+            ],
+        }
+    ]
 
-    # Weather changes on the next turn: stale block must be stripped and a new
-    # block injected rather than accumulating two stale states.
     plugin.weather_module.get_current_weather.return_value = "暴雨"
     plugin.weather_module.generate_weather_prompt_with_style = AsyncMock(
         return_value="Weather: storm"
@@ -437,8 +430,10 @@ async def test_l1_blocks_are_replaced_not_accumulated(monkeypatch):
     await plugin.on_llm_request(event, req2)
 
     assert "<<<TWS_STATE>>>" not in json.dumps(req2.contexts, ensure_ascii=False)
+    assert req2.contexts[0]["content"][0]["text"] == "hello  world"
     injected = [p for p in req2.extra_user_content_parts if "<<<TWS_STATE>>>" in p.text]
     assert len(injected) == 1
+    assert injected[0]._no_save is True
     assert "Weather: storm" in injected[0].text
 
     # Simulate on_agent_done on the assembled run_context messages: only the
@@ -780,28 +775,34 @@ async def test_data_manager_blocks_write_when_backup_paths_fail(monkeypatch, tmp
 
 @pytest.mark.asyncio
 async def test_l1_injection_survives_reset_compression_and_consecutive_turns(monkeypatch):
-    """Blocker 2: valid L1 stays cached; cleared history forces re-injection."""
+    """Blocker 2: fresh L1 every turn; reset/compression keeps it available."""
     plugin = make_plugin(monkeypatch)
     configure_fake_modules(plugin)
     event = FakeEvent("webchat:alice", "hello")
 
-    # Turn 1: inject building a fresh block.
+    # Turn 1: inject a fresh _no_save block.
     req1 = ProviderRequest(prompt="hello", contexts=[])
     build_spy = AsyncMock(wraps=plugin._build_l1_block)
     plugin._build_l1_block = build_spy
     await plugin.on_llm_request(event, req1)
     assert build_spy.await_count == 1
     dumped = [p.model_dump_for_context() for p in req1.extra_user_content_parts]
-    history = persistent_messages([{"role": "user", "content": dumped}])
+    history = persistent_messages(
+        [{"role": "user", "content": dumped + [{"type": "text", "text": "hello"}]}]
+    )
 
-    # Turn 2 & 3 with unchanged state: cached L1 in history, no rebuild/re-inject.
+
+    # Turn 2 & 3: state unchanged, but L1 is rebuilt every request because it
+    # is not persisted; history stays free of TWS_STATE.
     for _ in range(2):
         req = ProviderRequest(prompt="again", contexts=history)
         await plugin.on_llm_request(event, req)
-        assert [p for p in req.extra_user_content_parts if "<<<TWS_STATE>>>" in p.text] == []
-    assert build_spy.await_count == 1
+        injected = [p for p in req.extra_user_content_parts if "<<<TWS_STATE>>>" in p.text]
+        assert len(injected) == 1
+        assert injected[0]._no_save is True
+    assert build_spy.await_count == 3
 
-    # /reset or compression clears history: must re-inject a valid block.
+    # /reset or compression clears history: must still inject a valid block.
     for cleared in ([], [{"role": "user", "content": "compressed summary"}]):
         req = ProviderRequest(prompt="after clear", contexts=list(cleared))
         await plugin.on_llm_request(event, req)
@@ -823,7 +824,6 @@ async def test_l1_injection_survives_reset_compression_and_consecutive_turns(mon
             ],
         }
     ]
-    assert plugin._count_valid_l1_in_contexts(mixed) == 1
     assert plugin._strip_l1_blocks_from_contexts(mixed) == 1
     assert mixed[0]["content"][0]["text"] == "hello  world"
 
@@ -856,3 +856,80 @@ async def test_lazy_sleep_load_restores_timeline_and_isolates_bad_sessions(tmp_p
     fresh = SleepModule({}, data_manager=dm, context=None)
     state = fresh._get_session_state("webchat:lazy")
     assert state["sleep_stage_timeline"][0]["stage"] == SleepStage.REM
+
+
+@pytest.mark.asyncio
+async def test_sqlite_history_does_not_accumulate_l1_over_five_turns(
+    monkeypatch, tmp_path
+):
+    """Blocker 2: real SQLite projection never stores TWS_STATE blocks."""
+    db = SQLiteDatabase(str(tmp_path / "conversation.sqlite"))
+    await db.initialize()
+    conversation = await db.create_conversation("webchat:alice", "webchat")
+    manager = ConversationManager(db)
+    writer = await manager.create_event_writer(
+        conversation.conversation_id, include_history=True
+    )
+    await writer.start_turn({"umo": "webchat:alice"})
+
+    plugin = make_plugin(monkeypatch)
+    configure_fake_modules(plugin)
+    event = FakeEvent("webchat:alice", "hello")
+
+    block_re = TimeWeatherSleepPlugin._TWS_STATE_BLOCK_RE
+    projected_l1_counts = []
+    projected_l1_chars = []
+    injected_per_turn = []
+
+    for turn in range(5):
+        snapshot = await db.conversation_store.read(
+            conversation.conversation_id, include_history=True
+        )
+        contexts = persistent_messages(snapshot.messages)
+        req = ProviderRequest(prompt=f"turn-{turn}", contexts=list(contexts))
+        await plugin.on_llm_request(event, req)
+        injected = [
+            p for p in req.extra_user_content_parts if "<<<TWS_STATE>>>" in p.text
+        ]
+        assert len(injected) == 1
+        assert injected[0]._no_save is True
+        injected_per_turn.append(injected[0].text)
+
+        messages = load_messages(contexts) + [
+            Message.model_validate(await req.assemble_context())
+        ]
+        for msg in messages:
+            if msg.role == "user":
+                part = TextPart(text=f"user-{turn}")
+                msg.content = (
+                    [part]
+                    if isinstance(msg.content, str)
+                    else list(msg.content) + [part]
+                )
+            elif msg.role == "assistant":
+                msg.content = TextPart(text=f"assistant-{turn}")
+        run_context = types.SimpleNamespace(messages=messages)
+        await plugin.on_agent_done(event, run_context, None)
+        await writer.save_history(
+            dump_messages(messages, include_temporary=True), token_usage=0
+        )
+
+        snapshot = await db.conversation_store.read(
+            conversation.conversation_id, include_history=True
+        )
+        projection = persistent_messages(snapshot.messages)
+        blocks = []
+        for msg in projection:
+            content = msg.get("content")
+            if isinstance(content, str):
+                blocks.extend(block_re.findall(content))
+            elif isinstance(content, list):
+                for part in content:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                        blocks.extend(block_re.findall(part["text"]))
+        projected_l1_counts.append(len(blocks))
+        projected_l1_chars.append(sum(len(block) for block in blocks))
+
+    assert injected_per_turn == [injected_per_turn[0]] * 5
+    assert projected_l1_counts == [0, 0, 0, 0, 0]
+    assert projected_l1_chars == [0, 0, 0, 0, 0]
