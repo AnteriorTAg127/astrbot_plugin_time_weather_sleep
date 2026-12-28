@@ -9,6 +9,22 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from astrbot.api import logger
+from astrbot.core.platform.astr_message_event import current_message_event
+
+
+def _get_umo(session_id: str | None = None) -> str | None:
+    """Resolve the active session's unified message origin for provider selection.
+
+    Args:
+        session_id: Optional fallback session identifier (UMO) when no event is active.
+
+    Returns:
+        Unified message origin, or None when it cannot be determined.
+    """
+    event = current_message_event.get()
+    if event is not None and event._execution_active:
+        return event.unified_msg_origin
+    return session_id
 
 
 class WeatherModule:
@@ -356,9 +372,9 @@ class WeatherModule:
                     )
                     weather_start_time = now
                     logger.debug(
-                            f"[WeatherModule] 会话 {session_id} "
-                            "的计划变化时间已过期，已重新计算"
-                        )
+                        f"[WeatherModule] 会话 {session_id} "
+                        "的计划变化时间已过期，已重新计算"
+                    )
 
                 self._session_states[session_id] = {
                     "current_weather": weather_data.get(
@@ -629,7 +645,9 @@ class WeatherModule:
         try:
             provider_id = self.config.get("llm_provider", "")
             if not provider_id:
-                default_provider = self._context.get_using_provider()
+                default_provider = await self._context.get_using_provider_async(
+                    umo=_get_umo()
+                )
                 if default_provider:
                     provider_id = default_provider.meta().id
 
@@ -743,7 +761,9 @@ class WeatherModule:
         try:
             provider_id = self.config.get("llm_provider", "")
             if not provider_id:
-                default_provider = self._context.get_using_provider()
+                default_provider = await self._context.get_using_provider_async(
+                    umo=_get_umo()
+                )
                 if default_provider:
                     provider_id = default_provider.meta().id
 

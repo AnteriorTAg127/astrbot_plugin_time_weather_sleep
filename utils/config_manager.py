@@ -5,11 +5,9 @@
 """
 
 import json
-import os
 from typing import Any
 
 from astrbot.api import logger
-from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 
 class ConfigManager:
@@ -23,33 +21,6 @@ class ConfigManager:
             config: 从 AstrBot 加载的配置字典
         """
         self._config = config
-        self._load_config_from_file()
-
-    def _load_config_from_file(self):
-        """从配置文件加载缺失的配置项"""
-        try:
-            config_path = os.path.join(
-                get_astrbot_data_path(),
-                "config",
-                "astrbot_plugin_time_weather_sleep_config.json",
-            )
-            if os.path.exists(config_path):
-                with open(config_path, encoding="utf-8-sig") as f:
-                    file_config = json.load(f)
-
-                for key, value in file_config.items():
-                    self._config[key] = value
-                    logger.debug(f"从配置文件加载配置项: {key} = {value}")
-
-                # 调试：记录 time_config 加载情况
-                if "time_config" in file_config:
-                    logger.info("[ConfigLoad] 从文件加载 time_config 成功")
-
-                # 调试：记录 weather_config 加载情况
-                if "weather_config" in file_config:
-                    logger.info("[ConfigLoad] 从文件加载 weather_config 成功")
-        except Exception as e:
-            logger.warning(f"从配置文件加载配置时出错: {e}")
 
     # ==================== 全局设置 ====================
 
@@ -607,21 +578,11 @@ class ConfigManager:
         """获取睡眠模块 LLM 提供商"""
         return self._config.get("sleep_module_provider", "")
 
-    # ==================== 注入周期配置 ====================
-
-    @property
-    def injection_force_refresh_messages(self) -> int:
-        """L1状态块强制刷新的消息间隔（0=关闭）"""
-        return self._config.get("injection_force_refresh_messages", 0)
-
-    @property
-    def injection_force_refresh_minutes(self) -> int:
-        """L1状态块强制刷新的时间间隔，单位分钟（0=关闭）"""
-        return self._config.get("injection_force_refresh_minutes", 0)
+    # ==================== 注入配置 ====================
 
     @property
     def injection_include_time_in_l1(self) -> bool:
-        """是否将当前时段纳入L1状态块签名"""
+        """是否将当前时段纳入L1状态块"""
         return self._config.get("injection_include_time_in_l1", True)
 
     # ==================== 管理员命令配置 ====================

@@ -5,10 +5,12 @@
 """
 
 import asyncio
+import copy
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Any
 
-from astrbot.api import logger
+from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import Plain
 from astrbot.api.provider import LLMResponse, ProviderRequest
@@ -16,6 +18,9 @@ from astrbot.api.star import Context, Star, StarTools, register
 from astrbot.core.agent.message import TextPart
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.astr_agent_context import AstrAgentContext
+from astrbot.core.astr_agent_runtime.main_agent.persona import (
+    CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT,
+)
 
 from .modules.sleep_module import SleepModule, SleepState
 from .modules.time_module import TimeModule
@@ -34,17 +39,23 @@ from .utils.rate_limiter import RateLimiter
 class TimeWeatherSleepPlugin(Star):
     """时间天气睡眠感知插件主类"""
 
-    def __init__(self, context: Context):
+    def __init__(self, context: Context, config: AstrBotConfig | None = None):
         """
         初始化插件
 
         Args:
             context: AstrBot 上下文
+            config: AstrBot 注入的插件配置
+
+        Raises:
+            ValueError: No plugin config was injected by the host.
         """
         super().__init__(context)
 
-        # 获取配置
-        config = context.get_config()
+        if config is None:
+            raise ValueError(
+                "AstrBot did not inject plugin config for astrbot_plugin_time_weather_sleep"
+            )
         self.config_manager = ConfigManager(config)
 
         # 初始化数据管理器
@@ -63,19 +74,24 @@ class TimeWeatherSleepPlugin(Star):
         # 睡眠期间连续消息跟踪 (session_id -> (last_sender, last_message_time))
         self._sleep_last_message_info: dict[str, tuple[str, datetime]] = {}
 
+        # Sleep sessions restored from disk need one recovery pass to rebuild
+        # their runtime stage timeline when sleep_start_time was not persisted.
+        self._restored_sleep_sessions: set[str] = set()
+
+        # Bounded pre-sleep conversation buffer (session_id -> list of message dicts).
+        # Collected while awake by on_waiting_llm_request so insomnia checks and
+        # today's event summary use the actual conversation preceding sleep.
+        self._pre_sleep_buffers: dict[str, list[dict[str, Any]]] = {}
+        self._pre_sleep_buffer_max_messages = 20
+        self._pre_sleep_buffer_max_chars = 500
+        self._pre_sleep_buffer_window = timedelta(minutes=30)
+
         # 睡眠回复已发送标记 (session_id -> bool)，入睡提示和睡眠回复各只发一次，之后静默丢弃
         self._sleep_reply_sent: dict[str, bool] = {}
 
         # 待注入上下文的信息（失眠/醒来等状态），由 on_waiting_llm_request 写入，
         # 由 on_llm_request 读取并追加到用户消息上下文中
         self._pending_context_injections: dict[str, str] = {}
-
-        # L1 持久状态块签名缓存，用于变更驱动注入
-        self._last_l1_sig: dict[str, str] = {}
-
-        # L1 注入周期跟踪
-        self._last_l1_inject_time: dict[str, datetime] = {}
-        self._messages_since_l1: dict[str, int] = {}
 
         # 初始化标志
         self._initialized = False
@@ -115,6 +131,17 @@ class TimeWeatherSleepPlugin(Star):
                 logger.debug("睡眠困倦模块已初始化")
 
             self._initialized = True
+            if self.sleep_module:
+                restored = {
+                    session_id
+                    for session_id in self.sleep_module._session_states
+                    if self.sleep_module.is_sleeping(session_id)
+                    and self.sleep_module._session_states[session_id].get(
+                        "sleep_start_time"
+                    )
+                    is None
+                }
+                self._restored_sleep_sessions.update(restored)
             logger.info("时间天气睡眠感知插件初始化完成")
 
         except (ValueError, KeyError, TypeError) as e:
@@ -148,9 +175,9 @@ class TimeWeatherSleepPlugin(Star):
         """
         return event.get_sender_id()
 
-    def _get_personality_id(self, event: AstrMessageEvent) -> str | None:
+    async def _get_personality_id(self, event: AstrMessageEvent) -> str | None:
         """
-        获取当前人格ID
+        获取当前会话生效的人格ID（v4.30.5 核心写入 _trace_persona_id）
 
         Args:
             event: 消息事件
@@ -158,16 +185,70 @@ class TimeWeatherSleepPlugin(Star):
         Returns:
             人格ID或None
         """
-        # 从上下文中获取人格信息
         try:
-            # 尝试从上下文中获取当前人格
-            if hasattr(event, "extra") and event.extra:
-                return event.extra.get("personality_id")
+            personality_id = event.get_extra("_trace_persona_id")
+            if personality_id:
+                return personality_id
         except (AttributeError, TypeError):
             pass
-        return None
 
-    def _should_process(self, event: AstrMessageEvent) -> bool:
+        # 请求尚未经过 apply_persona（如 on_waiting_llm_request 阶段）时，
+        # 按会话有效配置解析当前人格，与核心 persona.py 保持一致。
+        persona_manager = getattr(self.context, "persona_manager", None)
+        if persona_manager is None:
+            return None
+        try:
+            persona_id, _, _ = await persona_manager.resolve_selected_persona(
+                umo=event.unified_msg_origin,
+                platform_name=event.get_platform_name(),
+            )
+            return persona_id
+        except Exception as e:
+            logger.debug(f"解析当前人格ID失败: {e}")
+            return None
+
+    async def _get_personality_description(self, event: AstrMessageEvent) -> str:
+        """
+        获取当前人格的角色设定（persona["prompt"]），用于失眠判断与梦境生成
+
+        Args:
+            event: 消息事件
+
+        Returns:
+            人格设定文本，未找到时返回空字符串
+        """
+        persona_manager = getattr(self.context, "persona_manager", None)
+        if persona_manager is None:
+            return ""
+        try:
+            personality_id = await self._get_personality_id(event)
+            (
+                _,
+                _,
+                use_webchat_special_default,
+            ) = await persona_manager.resolve_selected_persona(
+                umo=event.unified_msg_origin,
+                platform_name=event.get_platform_name(),
+            )
+            persona = persona_manager.get_persona_v3_by_id(personality_id)
+            if persona:
+                return persona.get("prompt") or ""
+
+            # WebChat implicit default persona resolves to _chatui_default_ with
+            # persona=None; core injects CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT
+            # when enable_default_system_prompt is not False.
+            if (
+                use_webchat_special_default
+                and personality_id == "_chatui_default_"
+                and event.get_extra("enable_default_system_prompt") is not False
+            ):
+                return CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT.strip()
+            return ""
+        except (AttributeError, TypeError, KeyError) as e:
+            logger.debug(f"获取角色设定失败: {e}")
+            return ""
+
+    async def _should_process(self, event: AstrMessageEvent) -> bool:
         """
         检查是否应该处理该消息
 
@@ -184,7 +265,7 @@ class TimeWeatherSleepPlugin(Star):
             return False
 
         session_id = self._get_session_id(event)
-        personality_id = self._get_personality_id(event)
+        personality_id = await self._get_personality_id(event)
 
         # 检查人格过滤
         if not self.config_manager.is_personality_allowed(personality_id):
@@ -200,66 +281,60 @@ class TimeWeatherSleepPlugin(Star):
 
         return True
 
-    def _compute_l1_signature(self, session_id: str) -> str:
+    _TWS_STATE_BLOCK_RE = re.compile(
+        r"<<<TWS_STATE>>>.*?<<</TWS_STATE>>>", flags=re.DOTALL
+    )
+    _TWS_MARKER_BLOCK_RE = re.compile(
+        r"<<<(?:TWS_STATE|TWS_TAG)>>>.*?<<</(?:TWS_STATE|TWS_TAG)>>>",
+        flags=re.DOTALL,
+    )
+
+    def _strip_l1_blocks_from_contexts(self, contexts: list[dict]) -> int:
         """
-        计算 L1 持久状态块的签名，用于变更检测
+        Remove stale L1 persistent state blocks from conversation contexts.
+
+        Only removes marker-wrapped L1 segments, preserving surrounding text in
+        the same message or content part. New marker blocks injected into
+        ``extra_user_content_parts`` are not in ``contexts`` yet.
 
         Args:
-            session_id: 会话ID
+            contexts: LLM request context list, modified in place.
 
         Returns:
-            签名字符串，格式: "season|weather_name|tiredness_level|grumpy_active|time_period"
+            Number of valid L1 blocks removed.
         """
-        season = "none"
-        weather_name = "none"
-        tiredness_level = "none"
-        grumpy_active = "False"
-        time_period = ""
-
-        if self.weather_module:
-            season = self.weather_module.get_current_season()
-            weather_name = self.weather_module.get_current_weather(session_id)
-
-        if self.sleep_module:
-            tl = self.sleep_module.get_tiredness_level(session_id)
-            tiredness_level = tl if tl else "none"
-            is_grumpy, _ = self.sleep_module.is_grumpy_active(session_id)
-            grumpy_active = str(is_grumpy)
-
-        if (
-            self.config_manager.injection_include_time_in_l1
-            and self.time_module
-        ):
-            time_period = self.time_module.get_fuzzy_time().get("period", "")
-
-        sig = f"{season}|{weather_name}|{tiredness_level}|{grumpy_active}"
-        if time_period:
-            sig += f"|{time_period}"
-        return sig
-
-    def _l1_block_in_contexts(self, contexts: list[dict]) -> bool:
-        """
-        检查 contexts 中是否已存在 L1 持久状态块标记
-
-        Args:
-            contexts: LLM 请求上下文列表
-
-        Returns:
-            是否存在 L1 标记
-        """
-        marker = "<<<TWS_STATE>>>"
+        removed = 0
         for ctx in contexts:
             content = ctx.get("content")
-            if isinstance(content, str):
-                if marker in content:
-                    return True
+            if isinstance(content, str) and "<<<TWS_STATE>>>" in content:
+                matches = list(self._TWS_STATE_BLOCK_RE.finditer(content))
+                removed += len(matches)
+                ctx["content"] = self._TWS_STATE_BLOCK_RE.sub("", content)
             elif isinstance(content, list):
+                new_content: list = []
                 for part in content:
-                    if isinstance(part, dict):
-                        text = part.get("text", "")
-                        if marker in text:
-                            return True
-        return False
+                    text = (
+                        part.get("text")
+                        if isinstance(part, dict)
+                        else getattr(part, "text", None)
+                    )
+                    if isinstance(text, str) and "<<<TWS_STATE>>>" in text:
+                        matches = list(self._TWS_STATE_BLOCK_RE.finditer(text))
+                        removed += len(matches)
+                        text = self._TWS_STATE_BLOCK_RE.sub("", text)
+                        if isinstance(part, dict):
+                            part = {**part, "text": text}
+                        else:
+                            part = copy.copy(part)
+                            part.text = text
+                    new_content.append(part)
+                ctx["content"] = new_content
+        return removed
+
+    @classmethod
+    def _strip_marker_segments(cls, text: str) -> str:
+        """Remove only TWS markers with their closing tags, keeping other text."""
+        return cls._TWS_MARKER_BLOCK_RE.sub("", text)
 
     async def _build_l1_block(self, session_id: str) -> str:
         """
@@ -277,10 +352,7 @@ class TimeWeatherSleepPlugin(Star):
         parts = []
 
         # 时段信息（最前面，若启用）
-        if (
-            self.config_manager.injection_include_time_in_l1
-            and self.time_module
-        ):
+        if self.config_manager.injection_include_time_in_l1 and self.time_module:
             period = self.time_module.get_fuzzy_time().get("period", "")
             if period:
                 parts.append(f"当前时段：{period}")
@@ -300,9 +372,7 @@ class TimeWeatherSleepPlugin(Star):
                     )
                 )
             else:
-                weather_prompt = self.weather_module.generate_weather_prompt(
-                    session_id
-                )
+                weather_prompt = self.weather_module.generate_weather_prompt(session_id)
             if weather_prompt:
                 parts.append(weather_prompt)
 
@@ -388,7 +458,12 @@ class TimeWeatherSleepPlugin(Star):
         return "\n".join(parts)
 
     def _inject_block(
-        self, req: ProviderRequest, text: str, marker_open: str, marker_close: str
+        self,
+        req: ProviderRequest,
+        text: str,
+        marker_open: str,
+        marker_close: str,
+        persistent: bool = False,
     ):
         """
         将标记块注入到 req.extra_user_content_parts
@@ -398,9 +473,104 @@ class TimeWeatherSleepPlugin(Star):
             text: 块内容文本
             marker_open: 开标记
             marker_close: 闭标记
+            persistent: Deprecated; state blocks are always excluded from
+                persisted conversation history to prevent monotonic growth.
         """
-        req.extra_user_content_parts.append(
-            TextPart(text=f"{marker_open}\n{text}\n{marker_close}")
+        part = TextPart(text=f"{marker_open}\n{text}\n{marker_close}")
+        part.mark_as_temp()
+        req.extra_user_content_parts.append(part)
+
+    def _record_pre_sleep_message(
+        self, session_id: str, message_content: str, sender: str
+    ):
+        """
+        Append an awake conversation turn to the bounded pre-sleep buffer.
+
+        Args:
+            session_id: Unified message origin of the session.
+            message_content: Plain text of the user message.
+            sender: Display name of the sender.
+        """
+        content = (message_content or "").strip()
+        if not content or content.startswith("/"):
+            return
+
+        now = datetime.now()
+        buffer = self._pre_sleep_buffers.setdefault(session_id, [])
+        cutoff = now - self._pre_sleep_buffer_window
+        buffer[:] = [
+            item
+            for item in buffer
+            if isinstance(item.get("time"), datetime) and item["time"] >= cutoff
+        ]
+
+        buffer.append(
+            {
+                "content": content[: self._pre_sleep_buffer_max_chars],
+                "time": now,
+                "sender": sender,
+            }
+        )
+        del buffer[: -self._pre_sleep_buffer_max_messages]
+
+    def _consume_pre_sleep_messages(self, session_id: str) -> list[dict[str, Any]]:
+        """
+        Take the current awake conversation buffer for handoff to SleepModule.
+
+        Args:
+            session_id: Unified message origin of the session.
+
+        Returns:
+            Copied message list, cleared from the in-memory buffer.
+        """
+        return self._pre_sleep_buffers.pop(session_id, [])
+
+    def _recover_restored_sleep_session(self, session_id: str):
+        """
+        Rebuild sleep timing for a session restored from disk without a start time.
+
+        Old persisted sleep_state_data omits sleep_start_time, planned_wake_time,
+        and sleep_stage_timeline. Regenerate them from the current clock so the
+        sleep stage machine does not force an immediate wake on the next message.
+
+        Args:
+            session_id: Unified message origin of the restored sleeping session.
+        """
+        if session_id not in self._restored_sleep_sessions:
+            return
+        self._restored_sleep_sessions.discard(session_id)
+        if not self.sleep_module or not self.sleep_module.is_sleeping(session_id):
+            return
+
+        state = self.sleep_module._get_session_state(session_id)
+        if state.get("sleep_start_time") is not None:
+            return
+
+        now = datetime.now()
+        sleep_type = "nap" if state["sleep_state"] == SleepState.NAPPING else "night"
+        quality = state.get("sleep_quality", 1.0) or 1.0
+        duration = (
+            self.sleep_module.nap_duration
+            if sleep_type == "nap"
+            else max(
+                self.sleep_module.min_night_sleep * 60,
+                min(
+                    self.sleep_module.max_night_sleep * 60,
+                    int(8 * 60 * quality),
+                ),
+            )
+        )
+        state["sleep_start_time"] = now
+        state["planned_wake_time"] = now + timedelta(minutes=duration)
+        state["sleep_stage_timeline"] = self.sleep_module._generate_sleep_timeline(
+            duration, sleep_type
+        )
+        state["message_queue"] = []
+        state["dreams"] = []
+        self.sleep_module._save_session_state(session_id, state)
+        logger.info(
+            f"Recovered runtime sleep timing for session {session_id} "
+            f"after restart (duration={duration}min)"
         )
 
     @filter.on_llm_request()
@@ -408,14 +578,15 @@ class TimeWeatherSleepPlugin(Star):
         """
         在LLM请求前注入分层感知上下文
 
-        L1 持久状态块(<<<TWS_STATE>>>): 变更驱动注入，持久化。
-        L2 状态名标签(<<<TWS_TAG>>>): 每轮注入，on_agent_done 里剥离。
+        L1 状态块(<<<TWS_STATE>>>): 每次请求按当前状态注入，标记 _no_save 不落库。
+        L2 状态名标签(<<<TWS_TAG>>>): 每轮注入，标记临时不持久化，
+        on_agent_done 兜底剥离旧历史中遗留的标记。
 
         Args:
             event: 消息事件
             req: LLM请求对象
         """
-        if not self._should_process(event):
+        if not await self._should_process(event):
             return
 
         session_id = self._get_session_id(event)
@@ -423,56 +594,40 @@ class TimeWeatherSleepPlugin(Star):
         try:
             # 检查睡眠状态
             if self.sleep_module and self.sleep_module.is_sleeping(session_id):
+                self._recover_restored_sleep_session(session_id)
                 # 睡眠期间终止事件传播，阻止LLM请求
                 event.stop_event()
                 return
 
-            # L1 持久状态块：变更驱动注入 + 周期强制刷新
+            # L1 状态块：每轮按当前状态临时注入
             if (
                 self.weather_module
                 or self.sleep_module
-                or (self.time_module and self.config_manager.injection_include_time_in_l1)
-            ):
-                sig = self._compute_l1_signature(session_id)
-                # 消息计数：每轮递增
-                msgs_since = self._messages_since_l1.get(session_id, 0) + 1
-                self._messages_since_l1[session_id] = msgs_since
-
-                sig_changed = sig != self._last_l1_sig.get(session_id)
-                not_in_ctx = not self._l1_block_in_contexts(req.contexts)
-                msg_interval = self.config_manager.injection_force_refresh_messages
-                time_interval = self.config_manager.injection_force_refresh_minutes
-                msg_reached = msg_interval > 0 and msgs_since >= msg_interval
-                last_inject = self._last_l1_inject_time.get(session_id)
-                time_reached = (
-                    time_interval > 0
-                    and (
-                        last_inject is None
-                        or (datetime.now() - last_inject).total_seconds() / 60
-                        >= time_interval
-                    )
+                or (
+                    self.time_module
+                    and self.config_manager.injection_include_time_in_l1
                 )
-
-                if sig_changed or not_in_ctx or msg_reached or time_reached:
-                    l1_text = await self._build_l1_block(session_id)
-                    if l1_text:
-                        self._inject_block(
-                            req, l1_text, "<<<TWS_STATE>>>", "<<</TWS_STATE>>>"
-                        )
-                        if self.config_manager.debug_mode:
-                            logger.debug(
-                                f"已注入 L1 状态块: {l1_text[:100]}..."
-                            )
-                    self._last_l1_sig[session_id] = sig
-                    self._last_l1_inject_time[session_id] = datetime.now()
-                    self._messages_since_l1[session_id] = 0
+            ):
+                # Strip any legacy L1 blocks left in persisted history, then
+                # inject one fresh _no_save block for this LLM request. The
+                # block is never written to SQLite, so history cannot grow
+                # monotonically across turns.
+                self._strip_l1_blocks_from_contexts(req.contexts)
+                l1_text = await self._build_l1_block(session_id)
+                if l1_text:
+                    self._inject_block(
+                        req,
+                        l1_text,
+                        "<<<TWS_STATE>>>",
+                        "<<</TWS_STATE>>>",
+                    )
+                    if self.config_manager.debug_mode:
+                        logger.debug(f"已注入 L1 状态块: {l1_text[:100]}...")
 
             # L2 状态名标签：每轮注入，on_agent_done 剥离
             l2_text = self._build_l2_tag(session_id, event.message_str)
             if l2_text:
-                self._inject_block(
-                    req, l2_text, "<<<TWS_TAG>>>", "<<</TWS_TAG>>>"
-                )
+                self._inject_block(req, l2_text, "<<<TWS_TAG>>>", "<<</TWS_TAG>>>")
                 if self.config_manager.debug_mode:
                     logger.debug(f"已注入 L2 标签: {l2_text[:100]}...")
 
@@ -493,18 +648,27 @@ class TimeWeatherSleepPlugin(Star):
         Args:
             event: 消息事件
         """
-        if not self._should_process(event):
+        if not await self._should_process(event):
             return
 
         session_id = self._get_session_id(event)
         message_content = event.message_str
 
+        # Collect awake conversation only after confirming the session is allowed
+        # and not sleeping; queue_message() is for messages received during sleep.
         try:
             # 检查睡眠状态
             if self.sleep_module and self.sleep_module.is_sleeping(session_id):
+                self._recover_restored_sleep_session(session_id)
+                # Stop event propagation before prepare_agent_input runs.
+                event.stop_event()
                 # 睡眠期间的消息处理
                 await self._handle_sleep_message(event, session_id, message_content)
                 return
+
+            self._record_pre_sleep_message(
+                session_id, message_content, event.get_sender_name()
+            )
 
             # 更新天气
             if self.weather_module:
@@ -553,12 +717,13 @@ class TimeWeatherSleepPlugin(Star):
                 # 检查是否需要尝试入睡（困倦>=100才进入睡眠）
                 if tiredness >= self.sleep_module.sleep_threshold:
                     # 获取角色设定用于失眠判断
-                    personality = ""
-                    try:
-                        if hasattr(event, "extra") and event.extra:
-                            personality = event.extra.get("personality_description", "")
-                    except (AttributeError, TypeError):
-                        pass
+                    personality = await self._get_personality_description(event)
+
+                    # Hand off the buffered awake conversation to SleepModule
+                    # before try_sleep decides between insomnia and sleep.
+                    self.sleep_module.set_pre_sleep_messages(
+                        session_id, self._consume_pre_sleep_messages(session_id)
+                    )
 
                     # 传入额外参数用于睡眠质量计算和失眠判断
                     sleep_state, msg = await self.sleep_module.try_sleep(
@@ -585,6 +750,7 @@ class TimeWeatherSleepPlugin(Star):
                         # 进入睡眠，发送提示（只发送一次）
                         # 重置睡眠回复标记，确保本次睡眠可以发一次回复
                         self._sleep_reply_sent.pop(session_id, None)
+                        self._pre_sleep_buffers.pop(session_id, None)
                         await event.send(
                             MessageChain([Plain("哈欠...好困，我先睡一会儿...Zzz")])
                         )
@@ -648,12 +814,7 @@ class TimeWeatherSleepPlugin(Star):
 
             if should_wake:
                 # 获取角色设定用于梦境生成
-                personality = ""
-                try:
-                    if hasattr(event, "extra") and event.extra:
-                        personality = event.extra.get("personality_description", "")
-                except (AttributeError, TypeError):
-                    pass
+                personality = await self._get_personality_description(event)
 
                 # 醒来流程（异步，包含梦境生成）
                 wake_info = await self.sleep_module.wake_up(
@@ -674,7 +835,9 @@ class TimeWeatherSleepPlugin(Star):
                     context_lines.append("- 唤醒情境：刚从睡眠中自然醒来")
 
                 if wake_info.get("message_summary"):
-                    context_lines.append(f"- 睡眠期间消息摘要：{wake_info['message_summary']}")
+                    context_lines.append(
+                        f"- 睡眠期间消息摘要：{wake_info['message_summary']}"
+                    )
 
                 dream = wake_info.get("dream")
                 if dream:
@@ -741,7 +904,7 @@ class TimeWeatherSleepPlugin(Star):
             event: 消息事件
             resp: LLM响应对象
         """
-        if not self._should_process(event):
+        if not await self._should_process(event):
             return
 
         session_id = self._get_session_id(event)
@@ -774,12 +937,7 @@ class TimeWeatherSleepPlugin(Star):
 
             # 防御：清理 LLM 可能复述的内部标记块（与模块开关无关，始终执行）
             if resp.completion_text:
-                cleaned = re.sub(
-                    r"<<<(TWS_TAG|TWS_STATE)>>>.*?<<</\1>>>",
-                    "",
-                    resp.completion_text,
-                    flags=re.DOTALL,
-                )
+                cleaned = self._strip_marker_segments(resp.completion_text)
                 if cleaned != resp.completion_text:
                     resp.completion_text = cleaned
 
@@ -793,41 +951,88 @@ class TimeWeatherSleepPlugin(Star):
         self,
         event: AstrMessageEvent,
         run_context: ContextWrapper[AstrAgentContext],
-        response: LLMResponse,
+        response: LLMResponse | None,
     ):
         """
-        在 Agent 完成后剥离 L2 状态名标签块(<<<TWS_TAG>>>)
+        在 Agent 完成后剥离 L2 标签(<<<TWS_TAG>>>)与历史中的旧 L1 状态块(<<<TWS_STATE>>>)
 
-        遍历 run_context.messages，删除文本含 <<<TWS_TAG>>> 的 content part
-        或移除文本中的 <<<TWS_TAG>>>...<<</TWS_TAG>>> 段。
-        不碰 <<<TWS_STATE>>> 持久块、不删整条 Message。
+        遍历 run_context.messages，删除/移除标记的 content part 或文本段。
+        只保留当前轮最新注入的一份 <<<TWS_STATE>>> 块，不删整条 Message。
 
         Args:
             event: 消息事件
             run_context: Agent 运行上下文
             response: LLM 响应
         """
-        for msg in run_context.messages:
+        seen_l1 = False
+        for msg in reversed(run_context.messages):
             content = msg.content
 
             if isinstance(content, list):
-                # 过滤掉文本含 <<<TWS_TAG>>> 的 ContentPart
                 new_content = []
-                for part in content:
-                    if hasattr(part, "text") and "<<<TWS_TAG>>>" in part.text:
+                matches = [
+                    idx
+                    for idx, part in enumerate(content)
+                    if isinstance(
+                        part.get("text")
+                        if isinstance(part, dict)
+                        else getattr(part, "text", None),
+                        str,
+                    )
+                    and self._TWS_STATE_BLOCK_RE.search(
+                        part["text"] if isinstance(part, dict) else part.text
+                    )
+                ]
+                keep_idx = None if seen_l1 or not matches else matches[-1]
+                for idx, part in enumerate(content):
+                    text = (
+                        part.get("text")
+                        if isinstance(part, dict)
+                        else getattr(part, "text", None)
+                    )
+                    if not isinstance(text, str):
+                        new_content.append(part)
                         continue
-                    new_content.append(part)
-                if len(new_content) != len(content):
+                    cleaned = self._strip_marker_segments(text)
+                    if idx in matches and idx == keep_idx:
+                        block = self._TWS_STATE_BLOCK_RE.search(text)
+                        if block is not None:
+                            cleaned = (
+                                self._strip_marker_segments(text[: block.start()])
+                                + block.group(0)
+                                + self._strip_marker_segments(text[block.end() :])
+                            )
+                    if cleaned:
+                        if cleaned != text:
+                            if isinstance(part, dict):
+                                part = {**part, "text": cleaned}
+                            else:
+                                part = copy.copy(part)
+                                part.text = cleaned
+                        new_content.append(part)
+                if keep_idx is not None:
+                    seen_l1 = True
+                if new_content != content:
                     msg.content = new_content
 
-            elif isinstance(content, str) and "<<<TWS_TAG>>>" in content:
-                # 用正则移除 <<<TWS_TAG>>>...<<</TWS_TAG>>> 段
-                msg.content = re.sub(
-                    r"<<<TWS_TAG>>>.*?<<</TWS_TAG>>>",
-                    "",
-                    content,
-                    flags=re.DOTALL,
-                )
+            elif isinstance(content, str):
+                matches = list(self._TWS_STATE_BLOCK_RE.finditer(content))
+                keep = None if seen_l1 or not matches else matches[-1]
+                parts = []
+                last = 0
+                for match in matches:
+                    parts.append(
+                        self._strip_marker_segments(content[last : match.start()])
+                    )
+                    if match is keep:
+                        parts.append(match.group(0))
+                    last = match.end()
+                parts.append(self._strip_marker_segments(content[last:]))
+                stripped = "".join(parts)
+                if keep is not None:
+                    seen_l1 = True
+                if stripped != content:
+                    msg.content = stripped
 
     # ==================== LLM 工具 ====================
 

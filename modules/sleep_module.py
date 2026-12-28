@@ -10,6 +10,70 @@ from enum import Enum
 from typing import Any
 
 from astrbot.api import logger
+from astrbot.core.platform.astr_message_event import current_message_event
+
+
+def parse_optional_datetime(value: Any) -> datetime | None:
+    """
+    Parse a persisted ISO datetime string into a naive datetime.
+
+    Args:
+        value: datetime instance, ISO 8601 string, or None.
+
+    Returns:
+        Naive datetime in local time, or None when absent or invalid.
+    """
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None) if value.tzinfo else value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=None) if parsed.tzinfo else parsed
+
+
+def _datetime_to_iso(value: Any) -> str | None:
+    """Serialize a datetime to ISO 8601 for JSON persistence."""
+    return value.isoformat() if isinstance(value, datetime) else None
+
+
+def state_is_sleeping(sleep_state: Any) -> bool:
+    """Return whether a persisted sleep_state value represents active sleep."""
+    return sleep_state in (
+        SleepState.SLEEPING,
+        SleepState.NAPPING,
+        "sleeping",
+        "napping",
+    )
+
+
+def _restore_sleep_timeline(value: Any) -> list[dict[str, Any]]:
+    """Normalize persisted stage values into SleepStage enum members.
+
+    Args:
+        value: Timeline loaded from JSON, with string or enum stage values.
+
+    Returns:
+        Timeline entries whose ``stage`` values are SleepStage members.
+    """
+    if not isinstance(value, list):
+        return []
+    timeline = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            continue
+        stage = entry.get("stage")
+        if isinstance(stage, str):
+            try:
+                stage = SleepStage(stage)
+            except ValueError:
+                continue
+        elif not isinstance(stage, SleepStage):
+            continue
+        timeline.append({**entry, "stage": stage})
+    return timeline
 
 
 class NightmareConfig:
@@ -282,7 +346,15 @@ class SleepModule:
         if not self.data_manager:
             return
         try:
-            for session_id in self.data_manager.get_all_session_ids():
+            session_ids = self.data_manager.get_all_session_ids()
+        except (OSError, ValueError) as e:
+            logger.error(f"[SleepModule] 读取会话列表时出错: {e}")
+            return
+        except Exception as e:
+            logger.error(f"[SleepModule] 读取会话列表时发生未知错误: {e}")
+            return
+        for session_id in session_ids:
+            try:
                 data = self.data_manager.get_session_data(session_id)
                 sleep_data = data.get("sleep_state_data", {})
                 if sleep_data and "tiredness" in sleep_data:
@@ -294,12 +366,22 @@ class SleepModule:
                         "sleep_state": SleepState(
                             sleep_data.get("sleep_state", "awake")
                         ),
-                        "sleep_start_time": None,  # 不恢复时间相关状态（运行时状态）
-                        "planned_wake_time": None,
+                        "sleep_start_time": parse_optional_datetime(
+                            sleep_data.get("sleep_start_time")
+                        ),
+                        "planned_wake_time": parse_optional_datetime(
+                            sleep_data.get("planned_wake_time")
+                        ),
                         "sleep_quality": sleep_data.get("sleep_quality", 1.0),
                         "message_queue": [],
                         "dreams": [],
-                        "sleep_stage_timeline": [],
+                        "sleep_stage_timeline": (
+                            _restore_sleep_timeline(
+                                sleep_data.get("sleep_stage_timeline")
+                            )
+                            if state_is_sleeping(sleep_data.get("sleep_state", "awake"))
+                            else []
+                        ),
                         "consecutive_messages": 0,
                         "wake_up_grumpy": False,
                         "last_wake_time": None,
@@ -311,10 +393,10 @@ class SleepModule:
                     self._update_tiredness_level(state)
                     self._session_states[session_id] = state
                     logger.debug(f"[SleepModule] 已加载会话 {session_id} 的状态")
-        except (OSError, ValueError) as e:
-            logger.error(f"[SleepModule] 加载会话状态时出错: {e}")
-        except Exception as e:
-            logger.error(f"[SleepModule] 加载会话状态时发生未知错误: {e}")
+            except (OSError, ValueError, KeyError) as e:
+                logger.error(f"[SleepModule] 加载会话 {session_id} 时出错: {e}")
+            except Exception as e:
+                logger.error(f"[SleepModule] 加载会话 {session_id} 时发生未知错误: {e}")
 
     def _save_session_state_to_file(self, session_id: str):
         """保存会话状态到数据管理器"""
@@ -323,16 +405,38 @@ class SleepModule:
         try:
             state = self._session_states.get(session_id, {})
             # 只保存需要持久化的数据
-            pre_sleep_messages = state.get("pre_sleep_messages", [])
-            # 限制保存条数，避免数据过大
-            if len(pre_sleep_messages) > 20:
-                pre_sleep_messages = pre_sleep_messages[-20:]
+            pre_sleep_messages = [
+                {
+                    **message,
+                    "time": (
+                        message["time"].isoformat()
+                        if isinstance(message.get("time"), datetime)
+                        else message.get("time")
+                    ),
+                }
+                if isinstance(message, dict) and "time" in message
+                else message
+                for message in state.get("pre_sleep_messages", [])[-20:]
+            ]
             sleep_data = {
                 "tiredness": state.get("tiredness", self.initial_tiredness),
                 "sleep_state": state.get("sleep_state", SleepState.AWAKE).value,
                 "sleep_quality": state.get("sleep_quality", 1.0),
                 "pre_sleep_messages": pre_sleep_messages,
             }
+            if state.get("sleep_state") in [SleepState.SLEEPING, SleepState.NAPPING]:
+                sleep_data["sleep_start_time"] = _datetime_to_iso(
+                    state.get("sleep_start_time")
+                )
+                sleep_data["planned_wake_time"] = _datetime_to_iso(
+                    state.get("planned_wake_time")
+                )
+                sleep_data["sleep_stage_timeline"] = [
+                    {**entry, "stage": entry["stage"].value}
+                    if isinstance(entry, dict) and isinstance(entry.get("stage"), Enum)
+                    else entry
+                    for entry in state.get("sleep_stage_timeline", [])
+                ]
             self.data_manager.update_session_data(
                 session_id, "sleep_state_data", sleep_data
             )
@@ -388,12 +492,20 @@ class SleepModule:
                 state = {
                     "tiredness": sleep_data.get("tiredness", self.initial_tiredness),
                     "sleep_state": SleepState(sleep_data.get("sleep_state", "awake")),
-                    "sleep_start_time": None,
-                    "planned_wake_time": None,
+                    "sleep_start_time": parse_optional_datetime(
+                        sleep_data.get("sleep_start_time")
+                    ),
+                    "planned_wake_time": parse_optional_datetime(
+                        sleep_data.get("planned_wake_time")
+                    ),
                     "sleep_quality": sleep_data.get("sleep_quality", 1.0),
                     "message_queue": [],
                     "dreams": [],
-                    "sleep_stage_timeline": [],
+                    "sleep_stage_timeline": (
+                        _restore_sleep_timeline(sleep_data.get("sleep_stage_timeline"))
+                        if state_is_sleeping(sleep_data.get("sleep_state", "awake"))
+                        else []
+                    ),
                     "consecutive_messages": 0,
                     "wake_up_grumpy": False,
                     "last_wake_time": None,
@@ -734,7 +846,13 @@ class SleepModule:
             # 获取LLM提供商
             provider_id = self.llm_provider
             if not provider_id:
-                default_provider = self.context.get_using_provider()
+                event = current_message_event.get()
+                umo = (
+                    event.unified_msg_origin
+                    if event is not None and event._execution_active
+                    else session_id
+                )
+                default_provider = await self.context.get_using_provider_async(umo=umo)
                 if default_provider:
                     provider_id = default_provider.meta().id
 
@@ -815,7 +933,7 @@ class SleepModule:
         state = self._get_session_state(session_id)
 
         # 保存入睡前的消息记录（用于梦境生成）
-        pre_sleep_messages = state.get("message_queue", []).copy()
+        pre_sleep_messages = state.get("pre_sleep_messages", []).copy()
 
         state["sleep_state"] = (
             SleepState.NAPPING if sleep_type == "nap" else SleepState.SLEEPING
@@ -1346,7 +1464,13 @@ class SleepModule:
             # 获取LLM提供商
             provider_id = self.llm_provider
             if not provider_id:
-                default_provider = self.context.get_using_provider()
+                event = current_message_event.get()
+                umo = (
+                    event.unified_msg_origin
+                    if event is not None and event._execution_active
+                    else session_id
+                )
+                default_provider = await self.context.get_using_provider_async(umo=umo)
                 if default_provider:
                     provider_id = default_provider.meta().id
 
@@ -1465,7 +1589,13 @@ class SleepModule:
             # 获取LLM提供商
             provider_id = self.llm_provider
             if not provider_id:
-                default_provider = self.context.get_using_provider()
+                event = current_message_event.get()
+                umo = (
+                    event.unified_msg_origin
+                    if event is not None and event._execution_active
+                    else session_id
+                )
+                default_provider = await self.context.get_using_provider_async(umo=umo)
                 if default_provider:
                     provider_id = default_provider.meta().id
 
@@ -1533,6 +1663,18 @@ class SleepModule:
         """
         state = self._get_session_state(session_id)
         state["message_queue"].append(message)
+        self._save_session_state(session_id, state)
+
+    def set_pre_sleep_messages(self, session_id: str, messages: list[dict[str, Any]]):
+        """
+        Store the awake conversation buffer captured before trying to sleep.
+
+        Args:
+            session_id: 会话ID
+            messages: Bounded message dicts collected while awake
+        """
+        state = self._get_session_state(session_id)
+        state["pre_sleep_messages"] = messages[-20:]
         self._save_session_state(session_id, state)
 
     def get_sleep_state(self, session_id: str) -> SleepState:
