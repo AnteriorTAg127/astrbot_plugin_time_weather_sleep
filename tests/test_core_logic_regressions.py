@@ -3,6 +3,8 @@
 import importlib
 import importlib.util
 import json
+import os
+import shutil
 import sys
 import types
 from datetime import datetime, timedelta
@@ -30,12 +32,12 @@ plugin_pkg = importlib.util.module_from_spec(plugin_spec)
 sys.modules[PLUGIN_NAME] = plugin_pkg
 plugin_spec.loader.exec_module(plugin_pkg)
 
-from astrbot.core.agent.message import TextPart  # noqa: E402
-from astrbot.core.astr_agent_runtime.main_agent.persona import (  # noqa: E402
+from astrbot.core.agent.message import TextPart
+from astrbot.core.astr_agent_runtime.main_agent.persona import (
     CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT,
 )
-from astrbot.core.db.conversation import persistent_messages  # noqa: E402
-from astrbot.core.provider.entities import ProviderRequest  # noqa: E402
+from astrbot.core.db.conversation import persistent_messages
+from astrbot.core.provider.entities import ProviderRequest
 
 main = importlib.import_module(f"{PLUGIN_NAME}.main")
 sleep_module_mod = importlib.import_module(f"{PLUGIN_NAME}.modules.sleep_module")
@@ -346,12 +348,43 @@ async def test_l1_state_block_persists_once_while_l2_stays_temp(monkeypatch):
     assert "<<<TWS_STATE>>>" in sanitized[0]["content"][0]["text"]
     assert all("<<<TWS_TAG>>>" not in p["text"] for p in sanitized[0]["content"])
 
-    # Second turn sees L1 in req.contexts and does not duplicate it.
+    # Second turn sees a valid L1 already in contexts: no rebuild/re-inject.
     req2 = ProviderRequest(prompt="again", contexts=sanitized)
+    build_spy = MagicMock(wraps=plugin._build_l1_block)
+    plugin._build_l1_block = build_spy
     await plugin.on_llm_request(event, req2)
-    assert "<<<TWS_STATE>>>" not in json.dumps(req2.contexts, ensure_ascii=False)
-    injected = [p for p in req2.extra_user_content_parts if "<<<TWS_STATE>>>" in p.text]
-    assert len(injected) == 1
+    assert len([p for p in req2.extra_user_content_parts if "<<<TWS_STATE>>>" in p.text]) == 0
+    build_spy.assert_not_called()
+
+    # After /reset or compression clears history, L1 must be re-injected.
+    for cleared in ([], [{"role": "user", "content": "compressed summary"}]):
+        req_reset = ProviderRequest(prompt="after reset", contexts=list(cleared))
+        await plugin.on_llm_request(event, req_reset)
+        injected = [
+            p for p in req_reset.extra_user_content_parts if "<<<TWS_STATE>>>" in p.text
+        ]
+        assert len(injected) == 1
+        assert "Season: winter" in injected[0].text
+
+    # on_agent_done leaves exactly one L1 block and strips all L2 tags.
+    run_context = types.SimpleNamespace(
+        messages=[
+            types.SimpleNamespace(
+                role="user", content=sanitized[0]["content"]
+            ),
+            types.SimpleNamespace(
+                role="user",
+                content=[
+                    {"type": "text", "text": "<<<TWS_STATE>>>\nSeason: winter\n<<</TWS_STATE>>>"},
+                    {"type": "text", "text": "<<<TWS_TAG>>>\ntag\n<<</TWS_TAG>>>"},
+                ],
+            ),
+        ]
+    )
+    await plugin.on_agent_done(event, run_context, None)
+    all_text = json.dumps(run_context.messages, default=str, ensure_ascii=False)
+    assert all_text.count("<<<TWS_STATE>>>") == 1
+    assert "<<<TWS_TAG>>>" not in all_text
 
 
 def configure_fake_modules(plugin):
@@ -448,9 +481,11 @@ async def test_on_agent_done_strips_old_l1_and_l2_from_string_content(monkeypatc
             types.SimpleNamespace(
                 role="user",
                 content=(
+                    "before "
                     "<<<TWS_STATE>>>\nold 1\n<<</TWS_STATE>>>"
+                    " middle "
                     "<<<TWS_STATE>>>\nold 2\n<<</TWS_STATE>>>"
-                    "<<<TWS_TAG>>>tag1<<</TWS_TAG>>>"
+                    " <<<TWS_TAG>>>tag1<<</TWS_TAG>>> after"
                 ),
             ),
             types.SimpleNamespace(
@@ -460,7 +495,7 @@ async def test_on_agent_done_strips_old_l1_and_l2_from_string_content(monkeypatc
         ]
     )
     await plugin.on_agent_done(event, run_context, None)
-    assert run_context.messages[0].content == ""
+    assert run_context.messages[0].content == "before  middle   after"
     assert (
         run_context.messages[1].content
         == "keep <<<TWS_STATE>>>\nnewest\n<<</TWS_STATE>>> end"
@@ -654,6 +689,7 @@ async def test_sleep_restart_roundtrip_preserves_timeline_and_legacy_recovery(
     assert recovered["planned_wake_time"] is not None
     assert recovered["sleep_stage_timeline"]
     assert restored_sleep.check_wake_up(session_id, "hello")[1] != "睡眠阶段异常"
+    await dm.flush()
 
 
 @pytest.mark.asyncio
@@ -696,3 +732,127 @@ async def test_waiting_llm_request_stops_event_during_sleep(monkeypatch):
     stopped_by_hook = await call_event_hook(event, EventType.OnWaitingLLMRequestEvent)
     assert stopped_by_hook is True
     assert event.is_stopped() is True
+
+
+@pytest.mark.asyncio
+async def test_data_manager_unreadable_file_is_never_overwritten(tmp_path):
+    """Blocker 1: chmod 000 read failure must not allow an empty save to delete data."""
+    data_file = tmp_path / DataManager.DATA_FILE
+    original = json.dumps(
+        {"sessions": {"webchat:bob": {"sleep_state_data": {"tiredness": 42}}}},
+        ensure_ascii=False,
+    )
+    data_file.write_text(original, encoding="utf-8")
+    data_file.chmod(0)
+    try:
+        dm = DataManager(str(tmp_path))
+        assert dm._load_failed is True
+        dm.update_session_data("webchat:new", "note", "should not overwrite")
+        await dm.save_data(immediate=True)
+        await dm.flush()
+        # The unreadable original was moved aside into a recoverable backup;
+        # no save may ever destroy those bytes.
+        backups = list(tmp_path.glob(f"{DataManager.DATA_FILE}.corrupt.*"))
+        assert len(backups) == 1
+        # The backup preserves the original permissions as well as its bytes.
+        backups[0].chmod(0o600)
+        assert backups[0].read_text(encoding="utf-8") == original
+        assert json.loads(data_file.read_text(encoding="utf-8"))["sessions"] == {
+            "webchat:new": {"note": "should not overwrite"}
+        }
+    finally:
+        data_file.chmod(0o600)
+
+
+@pytest.mark.asyncio
+async def test_data_manager_blocks_write_when_backup_paths_fail(monkeypatch, tmp_path):
+    """Blocker 1: if both backup paths fail, never os.replace the original."""
+    data_file = tmp_path / DataManager.DATA_FILE
+    original = '{"sessions": {"webchat:bob": {"tiredness": 9}}}'
+    data_file.write_text(original, encoding="utf-8")
+    dm = DataManager(str(tmp_path))
+    dm._load_failed = True
+    monkeypatch.setattr(os, "replace", MagicMock(side_effect=OSError("replace denied")))
+    monkeypatch.setattr(shutil, "copy2", MagicMock(side_effect=OSError("copy denied")))
+    await dm.save_data(immediate=True)
+    assert data_file.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.asyncio
+async def test_l1_injection_survives_reset_compression_and_consecutive_turns(monkeypatch):
+    """Blocker 2: valid L1 stays cached; cleared history forces re-injection."""
+    plugin = make_plugin(monkeypatch)
+    configure_fake_modules(plugin)
+    event = FakeEvent("webchat:alice", "hello")
+
+    # Turn 1: inject building a fresh block.
+    req1 = ProviderRequest(prompt="hello", contexts=[])
+    build_spy = AsyncMock(wraps=plugin._build_l1_block)
+    plugin._build_l1_block = build_spy
+    await plugin.on_llm_request(event, req1)
+    assert build_spy.await_count == 1
+    dumped = [p.model_dump_for_context() for p in req1.extra_user_content_parts]
+    history = persistent_messages([{"role": "user", "content": dumped}])
+
+    # Turn 2 & 3 with unchanged state: cached L1 in history, no rebuild/re-inject.
+    for _ in range(2):
+        req = ProviderRequest(prompt="again", contexts=history)
+        await plugin.on_llm_request(event, req)
+        assert [p for p in req.extra_user_content_parts if "<<<TWS_STATE>>>" in p.text] == []
+    assert build_spy.await_count == 1
+
+    # /reset or compression clears history: must re-inject a valid block.
+    for cleared in ([], [{"role": "user", "content": "compressed summary"}]):
+        req = ProviderRequest(prompt="after clear", contexts=list(cleared))
+        await plugin.on_llm_request(event, req)
+        injected = [
+            p for p in req.extra_user_content_parts if "<<<TWS_STATE>>>" in p.text
+        ]
+        assert len(injected) == 1
+        assert "Season: winter" in injected[0].text
+
+    # Stripping from a mixed list part preserves the user's own text.
+    mixed = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": "hello <<<TWS_STATE>>>\nstale\n<<</TWS_STATE>>> world",
+                }
+            ],
+        }
+    ]
+    assert plugin._count_valid_l1_in_contexts(mixed) == 1
+    assert plugin._strip_l1_blocks_from_contexts(mixed) == 1
+    assert mixed[0]["content"][0]["text"] == "hello  world"
+
+
+@pytest.mark.asyncio
+async def test_lazy_sleep_load_restores_timeline_and_isolates_bad_sessions(tmp_path):
+    """Blocker 3: lazy loader restores enum stages; bad records do not abort others."""
+    dm = DataManager(str(tmp_path))
+    dm._data["sessions"] = {
+        "webchat:bad": {"sleep_state_data": {"tiredness": "bad", "sleep_state": "NOPE"}},
+        "webchat:lazy": {
+            "sleep_state_data": {
+                "tiredness": 30,
+                "sleep_state": "sleeping",
+                "sleep_stage_timeline": [
+                    {"stage": "REM", "start": 0, "end": 10},
+                    {"stage": "N1", "start": 10, "end": 20},
+                ],
+            }
+        },
+    }
+    sleep = SleepModule({}, data_manager=dm, context=None)
+    sleep._load_all_sessions()
+    assert "webchat:lazy" in sleep._session_states
+    timeline = sleep._session_states["webchat:lazy"]["sleep_stage_timeline"]
+    assert timeline[0]["stage"] == SleepStage.REM
+    assert timeline[1]["stage"] == SleepStage.N1
+
+    # Lazy path via _get_session_state must also restore enum stages.
+    fresh = SleepModule({}, data_manager=dm, context=None)
+    state = fresh._get_session_state("webchat:lazy")
+    assert state["sleep_stage_timeline"][0]["stage"] == SleepStage.REM

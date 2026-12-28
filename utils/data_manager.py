@@ -58,7 +58,9 @@ class DataManager:
         self.data_dir = data_dir
         self.data_file = os.path.join(data_dir, self.DATA_FILE)
         self._data: dict[str, Any] = {}
+        self._load_failed = False
         self._ensure_data_dir()
+        self._cleanup_temp_files()
         self._load_data()
 
         # 初始化节流器，用于延迟保存
@@ -85,6 +87,19 @@ class DataManager:
             "sessions": {},
             "metadata": {"created_at": datetime.now().isoformat()},
         }
+
+    def _cleanup_temp_files(self) -> None:
+        """Remove leftover atomic-write temp files from an earlier crash."""
+        prefix = f".{self.DATA_FILE}."
+        try:
+            for name in os.listdir(self.data_dir):
+                if name.startswith(prefix) and name.endswith(".tmp"):
+                    try:
+                        os.unlink(os.path.join(self.data_dir, name))
+                    except OSError as e:
+                        logger.warning(f"清理临时文件 {name} 失败: {e}")
+        except OSError as e:
+            logger.error(f"扫描临时文件失败: {e}")
 
     def _backup_corrupt_file(self) -> str | None:
         """Move a corrupt data file aside so its bytes remain recoverable.
@@ -122,21 +137,28 @@ class DataManager:
                 self._save_data_sync()
         except (json.JSONDecodeError, ValueError) as e:
             backup_path = self._backup_corrupt_file()
+            self._load_failed = backup_path is None
             logger.error(
                 f"解析数据文件时出错: {e}，已备份到 {backup_path}，将创建新数据"
             )
             self._data = self._new_data()
         except OSError as e:
-            logger.error(f"加载数据时出错: {e}")
+            # Unreadable original data must never be replaced by an empty
+            # snapshot on the next save.
+            self._load_failed = True
+            logger.error(f"加载数据时出错: {e}，已禁止覆盖原文件")
             self._data = self._new_data()
         except Exception as e:
-            logger.error(f"加载数据时发生未知错误: {e}")
+            self._load_failed = True
+            logger.error(f"加载数据时发生未知错误: {e}，已禁止覆盖原文件")
             self._data = self._new_data()
 
     def _save_data_sync(self):
         """同步保存数据到文件（内部使用）"""
         try:
             # 更新最后修改时间
+            if not isinstance(self._data, dict):
+                raise TypeError("数据根节点不是对象")
             if "metadata" not in self._data:
                 self._data["metadata"] = {}
             self._data["metadata"]["updated_at"] = datetime.now().isoformat()
@@ -147,6 +169,15 @@ class DataManager:
                 indent=2,
                 default=_json_default,
             )
+            # Back up and unlink the unreadable original before a new write;
+            # otherwise os.replace could still succeed on an unreadable file.
+            if self._load_failed:
+                backup_path = self._backup_corrupt_file()
+                if not backup_path:
+                    logger.error("无法移除不可读的原始数据文件，拒绝写入以避免数据丢失")
+                    return
+                self._load_failed = False
+                logger.warning(f"已备份不可读的原始数据文件到 {backup_path}")
             # Write to a temporary file in the same directory and replace
             # atomically so serialization or I/O errors never truncate the
             # existing data file.
@@ -159,6 +190,7 @@ class DataManager:
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp_path, self.data_file)
+                self._load_failed = False
             except BaseException:
                 try:
                     os.unlink(tmp_path)
@@ -258,12 +290,17 @@ class DataManager:
     async def flush(self):
         """立即刷新所有待保存的数据"""
         # 等待所有未完成的异步保存任务
-        if self._pending_tasks:
+        while self._pending_tasks:
             pending = list(self._pending_tasks)
             await asyncio.gather(*pending, return_exceptions=True)
         await self._save_debouncer.flush()
         if self._pending_save:
             self._save_data_sync()
+        self._pending_save = False
+
+    def cleanup_temp_files(self) -> None:
+        """Public entry point to remove leftover atomic-write temp files."""
+        self._cleanup_temp_files()
 
     def get_all_session_ids(self) -> list[str]:
         """

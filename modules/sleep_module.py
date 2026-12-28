@@ -346,7 +346,15 @@ class SleepModule:
         if not self.data_manager:
             return
         try:
-            for session_id in self.data_manager.get_all_session_ids():
+            session_ids = self.data_manager.get_all_session_ids()
+        except (OSError, ValueError) as e:
+            logger.error(f"[SleepModule] 读取会话列表时出错: {e}")
+            return
+        except Exception as e:
+            logger.error(f"[SleepModule] 读取会话列表时发生未知错误: {e}")
+            return
+        for session_id in session_ids:
+            try:
                 data = self.data_manager.get_session_data(session_id)
                 sleep_data = data.get("sleep_state_data", {})
                 if sleep_data and "tiredness" in sleep_data:
@@ -385,10 +393,10 @@ class SleepModule:
                     self._update_tiredness_level(state)
                     self._session_states[session_id] = state
                     logger.debug(f"[SleepModule] 已加载会话 {session_id} 的状态")
-        except (OSError, ValueError) as e:
-            logger.error(f"[SleepModule] 加载会话状态时出错: {e}")
-        except Exception as e:
-            logger.error(f"[SleepModule] 加载会话状态时发生未知错误: {e}")
+            except (OSError, ValueError, KeyError) as e:
+                logger.error(f"[SleepModule] 加载会话 {session_id} 时出错: {e}")
+            except Exception as e:
+                logger.error(f"[SleepModule] 加载会话 {session_id} 时发生未知错误: {e}")
 
     def _save_session_state_to_file(self, session_id: str):
         """保存会话状态到数据管理器"""
@@ -494,9 +502,8 @@ class SleepModule:
                     "message_queue": [],
                     "dreams": [],
                     "sleep_stage_timeline": (
-                        sleep_data.get("sleep_stage_timeline")
+                        _restore_sleep_timeline(sleep_data.get("sleep_stage_timeline"))
                         if state_is_sleeping(sleep_data.get("sleep_state", "awake"))
-                        and sleep_data.get("sleep_stage_timeline")
                         else []
                     ),
                     "consecutive_messages": 0,

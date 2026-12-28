@@ -5,6 +5,7 @@
 """
 
 import asyncio
+import copy
 import re
 from datetime import datetime, timedelta
 from typing import Any
@@ -324,65 +325,76 @@ class TimeWeatherSleepPlugin(Star):
     _TWS_STATE_BLOCK_RE = re.compile(
         r"<<<TWS_STATE>>>.*?<<</TWS_STATE>>>", flags=re.DOTALL
     )
+    _TWS_TAG_BLOCK_RE = re.compile(r"<<<TWS_TAG>>>.*?<<</TWS_TAG>>>", flags=re.DOTALL)
+    _TWS_MARKER_BLOCK_RE = re.compile(
+        r"<<<(?:TWS_STATE|TWS_TAG)>>>.*?<<</(?:TWS_STATE|TWS_TAG)>>>",
+        flags=re.DOTALL,
+    )
 
-    def _strip_l1_blocks_from_contexts(self, contexts: list[dict]) -> bool:
+    def _strip_l1_blocks_from_contexts(self, contexts: list[dict]) -> int:
         """
         Remove stale L1 persistent state blocks from conversation contexts.
 
-        Only completed assistant/user turns are persisted; new marker blocks
-        injected into ``extra_user_content_parts`` are not in ``contexts`` yet.
+        Only removes marker-wrapped L1 segments, preserving surrounding text in
+        the same message or content part. New marker blocks injected into
+        ``extra_user_content_parts`` are not in ``contexts`` yet.
 
         Args:
             contexts: LLM request context list, modified in place.
 
         Returns:
-            Whether any L1 block was removed.
+            Number of valid L1 blocks removed.
         """
-        marker = "<<<TWS_STATE>>>"
-        changed = False
+        removed = 0
         for ctx in contexts:
             content = ctx.get("content")
-            if isinstance(content, str) and marker in content:
+            if isinstance(content, str) and "<<<TWS_STATE>>>" in content:
+                matches = list(self._TWS_STATE_BLOCK_RE.finditer(content))
+                removed += len(matches)
                 ctx["content"] = self._TWS_STATE_BLOCK_RE.sub("", content)
-                changed = True
             elif isinstance(content, list):
-                kept = [
-                    part
-                    for part in content
-                    if not (
-                        isinstance(part, dict)
-                        and isinstance(part.get("text"), str)
-                        and marker in part["text"]
+                new_content: list = []
+                for part in content:
+                    text = (
+                        part.get("text")
+                        if isinstance(part, dict)
+                        else getattr(part, "text", None)
                     )
-                ]
-                if len(kept) != len(content):
-                    ctx["content"] = kept
-                    changed = True
-        return changed
+                    if isinstance(text, str) and "<<<TWS_STATE>>>" in text:
+                        matches = list(self._TWS_STATE_BLOCK_RE.finditer(text))
+                        removed += len(matches)
+                        text = self._TWS_STATE_BLOCK_RE.sub("", text)
+                        if isinstance(part, dict):
+                            part = {**part, "text": text}
+                        else:
+                            part = copy.copy(part)
+                            part.text = text
+                    new_content.append(part)
+                ctx["content"] = new_content
+        return removed
 
-    def _l1_block_in_contexts(self, contexts: list[dict]) -> bool:
-        """
-        检查 contexts 中是否已存在 L1 持久状态块标记
-
-        Args:
-            contexts: LLM 请求上下文列表
-
-        Returns:
-            是否存在 L1 标记
-        """
-        marker = "<<<TWS_STATE>>>"
+    def _count_valid_l1_in_contexts(self, contexts: list[dict]) -> int:
+        """Count complete ``<<<TWS_STATE>>>...<<</TWS_STATE>>>`` blocks in contexts."""
+        count = 0
         for ctx in contexts:
             content = ctx.get("content")
             if isinstance(content, str):
-                if marker in content:
-                    return True
+                count += len(self._TWS_STATE_BLOCK_RE.findall(content))
             elif isinstance(content, list):
                 for part in content:
-                    if isinstance(part, dict):
-                        text = part.get("text", "")
-                        if marker in text:
-                            return True
-        return False
+                    text = (
+                        part.get("text")
+                        if isinstance(part, dict)
+                        else getattr(part, "text", None)
+                    )
+                    if isinstance(text, str):
+                        count += len(self._TWS_STATE_BLOCK_RE.findall(text))
+        return count
+
+    @classmethod
+    def _strip_marker_segments(cls, text: str) -> str:
+        """Remove only TWS markers with their closing tags, keeping other text."""
+        return cls._TWS_MARKER_BLOCK_RE.sub("", text)
 
     async def _build_l1_block(self, session_id: str) -> str:
         """
@@ -656,9 +668,11 @@ class TimeWeatherSleepPlugin(Star):
                     and self.config_manager.injection_include_time_in_l1
                 )
             ):
-                # Replace semantics: strip any stale L1 block persisted in
-                # earlier history before deciding whether to inject a fresh one.
-                removed_old = self._strip_l1_blocks_from_contexts(req.contexts)
+                # Replace semantics: refresh only when the state signature
+                # changed or the configured interval elapsed. If history was
+                # cleared (/reset or compression) and no valid L1 block remains,
+                # re-inject the cached block without rebuilding it.
+                has_valid_l1 = self._count_valid_l1_in_contexts(req.contexts) > 0
                 sig = self._compute_l1_signature(session_id)
                 # 消息计数：每轮递增
                 msgs_since = self._messages_since_l1.get(session_id, 0) + 1
@@ -675,7 +689,15 @@ class TimeWeatherSleepPlugin(Star):
                     >= time_interval
                 )
 
-                if removed_old or sig_changed or msg_reached or time_reached:
+                if sig_changed or msg_reached or time_reached:
+                    self._strip_l1_blocks_from_contexts(req.contexts)
+                    should_inject_l1 = True
+                else:
+                    # Preserve a valid block already in history; re-inject only
+                    # when history was cleared (/reset or compression).
+                    should_inject_l1 = not has_valid_l1
+
+                if should_inject_l1:
                     l1_text = await self._build_l1_block(session_id)
                     if l1_text:
                         self._inject_block(
@@ -1004,12 +1026,7 @@ class TimeWeatherSleepPlugin(Star):
 
             # 防御：清理 LLM 可能复述的内部标记块（与模块开关无关，始终执行）
             if resp.completion_text:
-                cleaned = re.sub(
-                    r"<<<(TWS_TAG|TWS_STATE)>>>.*?<<</\1>>>",
-                    "",
-                    resp.completion_text,
-                    flags=re.DOTALL,
-                )
+                cleaned = self._strip_marker_segments(resp.completion_text)
                 if cleaned != resp.completion_text:
                     resp.completion_text = cleaned
 
@@ -1045,43 +1062,63 @@ class TimeWeatherSleepPlugin(Star):
                 matches = [
                     idx
                     for idx, part in enumerate(content)
-                    if isinstance(getattr(part, "text", None), str)
-                    and "<<<TWS_STATE>>>" in part.text
+                    if isinstance(
+                        part.get("text")
+                        if isinstance(part, dict)
+                        else getattr(part, "text", None),
+                        str,
+                    )
+                    and self._TWS_STATE_BLOCK_RE.search(
+                        part["text"] if isinstance(part, dict) else part.text
+                    )
                 ]
                 keep_idx = None if seen_l1 or not matches else matches[-1]
                 for idx, part in enumerate(content):
-                    text = getattr(part, "text", None)
-                    if isinstance(text, str) and "<<<TWS_TAG>>>" in text:
+                    text = (
+                        part.get("text")
+                        if isinstance(part, dict)
+                        else getattr(part, "text", None)
+                    )
+                    if not isinstance(text, str):
+                        new_content.append(part)
                         continue
-                    if idx in matches and idx != keep_idx:
-                        continue
-                    new_content.append(part)
+                    cleaned = self._strip_marker_segments(text)
+                    if idx in matches and idx == keep_idx:
+                        block = self._TWS_STATE_BLOCK_RE.search(text)
+                        if block is not None:
+                            cleaned = (
+                                self._strip_marker_segments(text[: block.start()])
+                                + block.group(0)
+                                + self._strip_marker_segments(text[block.end() :])
+                            )
+                    if cleaned:
+                        if cleaned != text:
+                            if isinstance(part, dict):
+                                part = {**part, "text": cleaned}
+                            else:
+                                part = copy.copy(part)
+                                part.text = cleaned
+                        new_content.append(part)
                 if keep_idx is not None:
                     seen_l1 = True
                 if len(new_content) != len(content):
                     msg.content = new_content
 
             elif isinstance(content, str):
-                stripped = re.sub(
-                    r"<<<TWS_TAG>>>.*?<<</TWS_TAG>>>",
-                    "",
-                    content,
-                    flags=re.DOTALL,
-                )
-                matches = list(self._TWS_STATE_BLOCK_RE.finditer(stripped))
-                if matches:
-                    # Keep only the last block of the latest turn; drop all
-                    # other L1 blocks from this string.
-                    keep = None if seen_l1 else matches[-1]
-                    parts = []
-                    last = 0
-                    for match in matches:
-                        parts.append(stripped[last : match.start()])
-                        if match is keep:
-                            parts.append(match.group(0))
-                        last = match.end()
-                    parts.append(stripped[last:])
-                    stripped = "".join(parts)
+                matches = list(self._TWS_STATE_BLOCK_RE.finditer(content))
+                keep = None if seen_l1 or not matches else matches[-1]
+                parts = []
+                last = 0
+                for match in matches:
+                    parts.append(
+                        self._strip_marker_segments(content[last : match.start()])
+                    )
+                    if match is keep:
+                        parts.append(match.group(0))
+                    last = match.end()
+                parts.append(self._strip_marker_segments(content[last:]))
+                stripped = "".join(parts)
+                if keep is not None:
                     seen_l1 = True
                 if stripped != content:
                     msg.content = stripped
